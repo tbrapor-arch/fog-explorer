@@ -61,15 +61,15 @@ setBase();
 // "traits": your traces drawn as coloured lines.
 // Pixels are painted by horizontal runs, and when zoomed out several rows are merged into one,
 // so a tile costs a few hundred rectangles instead of tens of thousands.
-// thin: true size (at least 1 screen px), without the thickening that keeps trails readable.
+// thin: true size × thin (at least ~1 screen px), without the thickening that keeps trails readable.
 let fogStyle = ls.get('fogStyle2') || 'traits';
-function paintFog(c, src, color, thin = false) {
+function paintFog(c, src, color, thin = 0) {
   const cv = document.createElement('canvas'); cv.width = cv.height = 256;
   if (!src) return cv;
   const ctx = cv.getContext('2d');
   const scale = Math.pow(2, c.z - 14);              // screen px per fog px
   const brume = !color && fogStyle === 'brume';
-  const dot = thin ? Math.max(scale, 1) : brume ? Math.max(scale * 1.6, 3.5) : Math.max(scale * 1.2, 2.6); // keep thin trails readable when zoomed out
+  const dot = thin ? Math.max(scale * thin, thin < 1 ? .8 : 1) : brume ? Math.max(scale * 1.6, 3.5) : Math.max(scale * 1.2, 2.6); // keep thin trails readable when zoomed out
   const off = (dot - scale) / 2, rs = scale >= 1 ? 1 : Math.min(64, Math.floor(1 / scale)), bw = 64 * scale;
   const fx0 = c.x * 256 / scale, fy0 = c.y * 256 / scale, fsz = 256 / scale, m = Math.ceil(dot / scale);
   const bx0 = Math.floor((fx0 - m) / 64), by0 = Math.floor((fy0 - m) / 64), bx1 = Math.floor((fx0 + fsz + m) / 64), by1 = Math.floor((fy0 + fsz + m) / 64);
@@ -200,14 +200,14 @@ function tabLayers() {
   const want = {
     commune: [streetsLayer, outlineLayer, hlLayer],
     route: [routeLayer, markerLayer],
-    idf: [conquestLayer, netFogLayer, netLayer, limitsLayer, areaFogLayer, areaLayer],
+    idf: [conquestLayer, netFogLayer, netLayer, limitsLayer, restFogLayer, areaFogLayer, areaLayer],
     data: [],
   }[curTab] || [];
   // while an enclosed area is shown, it is drawn alone: no conquest colours, no other traces
   const alone = curTab === 'idf' && areaOn;
-  const all = [streetsLayer, outlineLayer, hlLayer, routeLayer, markerLayer, conquestLayer, netFogLayer, netLayer, limitsLayer, areaFogLayer, areaLayer];
+  const all = [streetsLayer, outlineLayer, hlLayer, routeLayer, markerLayer, conquestLayer, netFogLayer, netLayer, limitsLayer, restFogLayer, areaFogLayer, areaLayer];
   for (const l of all) {
-    const on = want.includes(l) && (l === conquestLayer ? conquestOn && !areaOn : l === netFogLayer || l === netLayer ? netOn : l === limitsLayer || l === areaFogLayer || l === areaLayer ? areaOn : true);
+    const on = want.includes(l) && (l === conquestLayer ? conquestOn && !areaOn : l === netFogLayer || l === netLayer ? netOn : l === limitsLayer || l === restFogLayer || l === areaFogLayer || l === areaLayer ? areaOn : true);
     if (on && !map.hasLayer(l)) map.addLayer(l); else if (!on && map.hasLayer(l)) map.removeLayer(l);
   }
   if (alone === map.hasLayer(fogLayer)) alone ? map.removeLayer(fogLayer) : map.addLayer(fogLayer);
@@ -512,17 +512,19 @@ $('#netBtn').onclick = () => showNetwork();
 const idfLabel = v => v === 'out' ? 'hors Île-de-France' : v === 'part' ? 'en partie hors Île-de-France' : '';
 const flag = v => v === 'out' || v === 'part' ? ` <small class="flag">${v === 'out' ? 'hors IDF' : 'en partie hors IDF'}</small>` : '';
 
-// ---- biggest area fully encircled by your traces: its frontier, your traces inside, the biggest pocket ("vide") ----
-// Drawn alone (see tabLayers): commune limits as thin grey lines, no conquest colours, no other traces.
-const AREA = '#7b3fe4';
+// ---- biggest area fully encircled by your traces: its frontier, your traces inside ----
+// Drawn alone (see tabLayers): commune limits as thin grey lines, no conquest colours; the traces
+// outside the frontier stay as pale pink hairlines, a little finer than the ones inside.
+const AREA = '#7b3fe4', REST = '#e3a3c4';
 const areaLayer = L.layerGroup(), limitsLayer = L.layerGroup();
-const AreaFog = L.GridLayer.extend({ createTile(c) { return paintFog(c, areaFog, AREA, true); } });
-let areaFog = null, areaRes = null, areaOn = false, pocketLine = null;
-const areaFogLayer = new AreaFog({ pane: 'net', maxZoom: 19, opacity: 0.9 });
+const AreaFog = L.GridLayer.extend({ createTile(c) { return this.options.rest ? paintFog(c, fog, REST, .75) : paintFog(c, areaFog, AREA, 1); } });
+let areaFog = null, areaRes = null, areaOn = false;
+const restFogLayer = new AreaFog({ pane: 'net', maxZoom: 19, opacity: 0.9, zIndex: 1, rest: true });
+const areaFogLayer = new AreaFog({ pane: 'net', maxZoom: 19, opacity: 0.9, zIndex: 2 });
 const fmtArea = m2 => m2 >= 1e6 ? (m2 / 1e6).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' km²'
   : (m2 / 1e4).toLocaleString('fr-FR', { maximumFractionDigits: m2 < 1e5 ? 1 : 0 }) + ' ha';
 const llBounds = b => L.latLngBounds([[b[1], b[0]], [b[3], b[2]]]);
-const areaLegend = pocket => setLegend('idf', `<span><i class="sw ink"></i>frontière de l'aire</span><span><i class="sw hair"></i>tes traces dedans</span>${pocket ? '<span><i class="sw dash"></i>plus grand vide</span>' : ''}`);
+const areaLegend = () => setLegend('idf', `<span><i class="sw ink"></i>frontière de l'aire</span><span><i class="sw hair"></i>tes traces dedans</span><span><i class="sw rest"></i>tes traces dehors</span>`);
 // commune limits only, to find your way; skipped if the limits can't be read
 async function drawLimits() {
   if (limitsLayer.getLayers().length) return;
@@ -532,7 +534,7 @@ async function drawLimits() {
   L.geoJSON({ type: 'MultiPolygon', coordinates: polys }, { pane: 'conq', renderer: conqRenderer, interactive: false, style: { color: css('--muted'), weight: .6, opacity: .45, fill: false } }).addTo(limitsLayer);
 }
 const areaReset = () => { $('#areaOut').innerHTML = '<button id="areaBtn" class="btn">Calculer ma plus grosse aire entourée</button>'; $('#areaBtn').onclick = () => showArea(); };
-function hideArea() { areaOn = false; pocketLine = null; areaLayer.clearLayers(); tabLayers(); if (conquestOn) drawConquest(); else setLegend('idf', ''); areaReset(); }
+function hideArea() { areaOn = false; areaLayer.clearLayers(); tabLayers(); if (conquestOn) drawConquest(); else setLegend('idf', ''); areaReset(); }
 async function showArea(i = 0) {
   if (!fog) { toast("Charge d'abord tes traces (onglet Données).", true); return; }
   if (!areaRes) {
@@ -543,12 +545,10 @@ async function showArea(i = 0) {
   if (!c) { $('#areaOut').innerHTML = '<p class="muted">Aucune boucle fermée dans tes traces pour l\'instant.</p>'; return; }
   c.fog ||= FogMap.deserialize(c.map);
   if (netOn) { netOn = false; netReset(); }
-  areaLegend(false);
-  areaFog = c.fog; areaOn = true; pocketLine = null; areaLayer.clearLayers(); tabLayers(); areaFogLayer.redraw(); drawLimits();
+  areaLegend();
+  areaFog = c.fog; areaOn = true; areaLayer.clearLayers(); tabLayers(); restFogLayer.redraw(); areaFogLayer.redraw(); drawLimits();
   const ink = css('--fg');
   for (const r of c.frontier) L.polygon(r, { pane: 'net', color: ink, weight: 2.75, lineJoin: 'round', lineCap: 'round', fill: false, interactive: false }).addTo(areaLayer);
-  const p = c.biggest;
-  if (p) L.marker([p.lat, p.lon], { pane: 'net', interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], html: `<span class="rlab">plus grand vide · ${fmtArea(p.area)}</span>` }) }).addTo(areaLayer);
   fit(llBounds(c.bbox).pad(0.1));
   const nm = await data.communeAt((c.bbox[0] + c.bbox[2]) / 2, (c.bbox[1] + c.bbox[3]) / 2).then(f => f?.nom, () => null);
   const s = c.pockets > 1 ? 's' : '';
@@ -558,15 +558,10 @@ async function showArea(i = 0) {
       <div class="kv"><span>${c.pockets ? `dont ${fmtArea(c.fogged)} encore dans le brouillard, en ${c.pockets} vide${s}` : 'aucun vide : plus rien dans le brouillard à l\'intérieur'}</span><span class="nw">${c.pockets ? pct(c.fogged, c.enclosed) + '\u00a0%' : ''}</span></div>
       ${c.idf === 'out' || c.idf === 'part' ? `<div class="kv"><span>${idfLabel(c.idf)}</span><span></span></div>` : ''}
     </div>
-    ${p ? `<div class="row wrap"><button id="areaPocket" class="btn small">Voir le plus grand vide à explorer · ${fmtArea(p.area)}</button></div>` : ''}
     <div class="row wrap">${areaRes.comps.map((x, j) => `<button class="btn small ${j === i ? 'primary' : ''}" data-area="${j}">Aire ${j + 1} · ${fmtArea(x.enclosed)}${flag(x.idf)}</button>`).join('')}
     <button id="areaHide" class="btn small ghost">Masquer</button></div>
     <p class="muted small">Aire = tout ce qui est enfermé par tes traces ; vide = un morceau de brouillard à l'intérieur. Une coupure de moins de ~12 m ne rouvre pas la boucle.</p>`;
   $$('[data-area]').forEach(b => b.onclick = () => showArea(+b.dataset.area));
-  $('#areaPocket')?.addEventListener('click', () => {
-    if (!pocketLine) { pocketLine = L.polygon(p.ring, { pane: 'net', color: ink, weight: 1.5, dashArray: '5 4', fill: false, interactive: false }).addTo(areaLayer); areaLegend(true); }
-    fit(llBounds(p.bbox).pad(0.3));
-  });
   $('#areaHide').onclick = hideArea;
 }
 $('#areaBtn').onclick = () => showArea();

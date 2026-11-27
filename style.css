@@ -51,7 +51,7 @@ button, input, select { font: inherit; color: inherit; }
 .legend span { display: flex; align-items: center; gap: 5px; }
 .sw { display: inline-block; width: 16px; height: 0; border-top: 3px solid; }
 .sw.new { border-color: var(--new); } .sw.done { border-color: var(--done); border-top-width: 2px; } .sw.path { border-color: var(--new); border-top-style: dashed; }
-.sw.ink { border-color: var(--fg); border-radius: 2px; } .sw.hair { border-color: #7b3fe4; border-top-width: 1px; } .sw.dash { border-color: var(--fg); border-top: 1.5px dashed; width: 18px; }
+.sw.ink { border-color: var(--fg); border-radius: 2px; } .sw.hair { border-color: #7b3fe4; border-top-width: 1px; } .sw.rest { border-color: #e3a3c4; border-top-width: 1px; }
 .sq { display: inline-block; width: 11px; height: 11px; border-radius: 3px; }
 
 .mapctl { position: fixed; z-index: 500; top: calc(10px + env(safe-area-inset-top, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 8px; }
