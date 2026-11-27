@@ -117,7 +117,7 @@ const api = {
     const r = areaCache ||= enclosedAreas(fog, { gap: 2, comps: compCache });
     for (const c of r.comps) if (c.idf === undefined) c.idf = await idfTag(c.sample);
     return { comps: r.comps.map(c => ({ pixels: c.pixels, enclosed: c.enclosed, fogged: c.fogged, pockets: c.pockets.length, biggest: c.pockets[0] || null,
-      bbox: c.bbox, scale: c.scale, idf: c.idf, map: c.map.serialize(), pocketMap: c.pocketMap.serialize() })) };
+      bbox: c.bbox, scale: c.scale, idf: c.idf, map: c.map.serialize(), frontier: c.frontier })) };
   },
 
   stations: ({ bbox }) => data.loadStations(bbox),
