@@ -6,6 +6,8 @@ Compagnon web pour [Fog of World](https://fogofworld.app) : il lit tes traces et
 
 - **Commune** : rues faites ou à découvrir, pourcentage, liste des rues à finir.
 - **Ma conquête de l'Île-de-France** : chaque commune est classée selon le % de km de rues faites : vierge, traversée (moins de 10 %), visitée (10 à 25 %), explorée (25 à 50 %), conquise (50 à 90 %), finie (au moins 90 %).
+- **Mon plus grand réseau** : tes morceaux de traces d'un seul tenant, classés par distance à vol d'oiseau ; ceux hors Île-de-France sont signalés.
+- **Ma plus grosse aire entourée** : la plus grande surface complètement enfermée par tes traces (une coupure de moins de ~12 m ne rouvre pas la boucle), avec ce qui reste dans le brouillard à l'intérieur.
 
 ## Méthode de calcul
 
@@ -38,7 +40,8 @@ Fog of World mesure une surface dévoilée. Cette surface inclut les immeubles e
 
 ## Fluidité
 
-- Tous les calculs lourds (croisement des rues et des traces, pourcentages, itinéraires, plus grand réseau) tournent dans un *worker* (`js/worker.js`) : la carte ne se fige plus pendant un calcul.
+- Tous les calculs lourds (croisement des rues et des traces, pourcentages, itinéraires, plus grand réseau, plus grosse aire entourée) tournent dans un *worker* (`js/worker.js`) : la carte ne se fige plus pendant un calcul.
+- L'aire entourée est calculée réseau par réseau, sur la seule emprise de chacun (résolution réduite au-delà de 40 millions de cases) : quelques secondes au plus sur téléphone pour 1,5 million de pixels explorés.
 - L'appli s'ouvre depuis son cache sans attendre le réseau. Une nouvelle version se télécharge en arrière-plan, puis l'appli propose de recharger.
 - Les rues d'une commune sont dessinées en trois tracés au lieu d'un par tronçon, et la carte des 1 300 communes en une forme par couleur.
 - Sur téléphone, le panneau se tire à trois hauteurs (réduit, moitié, plein écran). Réduit, il laisse toute la carte et garde le résumé en une ligne.

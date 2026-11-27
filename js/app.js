@@ -181,7 +181,7 @@ function fogStatus(meta = fogMeta) {
   $('#dataStatus').textContent = `${fog.countPixels().toLocaleString('fr-FR')} pixels explorés (≈ ${(fog.countPixels() * 40 / 1e6).toFixed(1)} km²) · source : ${meta?.source || '?'}${d ? ' · ' + d : ''}`;
 }
 async function setFog(f, meta) {
-  fog = f; touched = touchedP = null; netRes = null;
+  fog = f; touched = touchedP = null; netRes = null; areaRes = null;
   const ser = f.serialize();
   rpc('setFog', ser);
   fogLayer.redraw(); fogStatus(meta);
@@ -199,12 +199,12 @@ function tabLayers() {
   const want = {
     commune: [streetsLayer, outlineLayer, hlLayer],
     route: [routeLayer, markerLayer],
-    idf: [conquestLayer, netFogLayer, netLayer],
+    idf: [conquestLayer, netFogLayer, netLayer, areaFogLayer, pocketFogLayer, areaLayer],
     data: [],
   }[curTab] || [];
-  const all = [streetsLayer, outlineLayer, hlLayer, routeLayer, markerLayer, conquestLayer, netFogLayer, netLayer];
+  const all = [streetsLayer, outlineLayer, hlLayer, routeLayer, markerLayer, conquestLayer, netFogLayer, netLayer, areaFogLayer, pocketFogLayer, areaLayer];
   for (const l of all) {
-    const on = want.includes(l) && (l === conquestLayer ? conquestOn : l === netFogLayer || l === netLayer ? netOn : true);
+    const on = want.includes(l) && (l === conquestLayer ? conquestOn : l === netFogLayer || l === netLayer ? netOn : l === areaFogLayer || l === pocketFogLayer || l === areaLayer ? areaOn : true);
     if (on && !map.hasLayer(l)) map.addLayer(l); else if (!on && map.hasLayer(l)) map.removeLayer(l);
   }
   setLegend(curTab);
@@ -481,6 +481,7 @@ async function showNetwork(i = 0) {
   const c = netRes?.comps[i];
   if (!c) { $('#netOut').innerHTML = '<p class="muted">Pas assez de traces.</p>'; return; }
   c.fog ||= FogMap.deserialize(c.map);
+  if (areaOn) { areaOn = false; areaReset(); }
   setLegend('idf', '<span><i class="sq" style="background:#7b3fe4"></i>ce réseau</span><span><i class="sq" style="background:#2b7fd4"></i>le reste de tes traces</span>');
   netFog = c.fog; netOn = true; netLayer.clearLayers(); tabLayers(); netFogLayer.redraw();
   const A = [c.a[1], c.a[0]], B = [c.b[1], c.b[0]];
@@ -494,15 +495,62 @@ async function showNetwork(i = 0) {
     <div class="stat">
       <div class="big">${km(c.dist)}<small>à vol d'oiseau${na && nb ? `, de ${esc(na)} à ${esc(nb)}` : ''}</small></div>
       <div class="kv"><span>${km2.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} km² explorés d'un seul tenant</span><span>${Math.round(c.share * 100)} % de tout ce que tu as exploré</span></div>
-      <div class="kv"><span>${netRes.pieces} morceaux séparés au total</span><span></span></div>
+      <div class="kv"><span>${netRes.pieces} morceaux séparés au total</span><span>${idfLabel(c.idf)}</span></div>
     </div>
-    <div class="row wrap">${netRes.comps.slice(0, 5).map((x, j) => `<button class="btn small ${j === i ? 'primary' : ''}" data-net="${j}">${j === 0 ? 'Le plus grand' : '#' + (j + 1)} · ${km(x.dist)}</button>`).join('')}
+    <div class="row wrap">${netRes.comps.slice(0, 5).map((x, j) => `<button class="btn small ${j === i ? 'primary' : ''}" data-net="${j}">${j === 0 ? 'Le plus étendu' : '#' + (j + 1)} · ${km(x.dist)}${flag(x.idf)}</button>`).join('')}
     <button id="netHide" class="btn small ghost">Masquer</button></div>
-    <p class="muted small">Un réseau = des zones explorées reliées sans interruption. Une coupure GPS de moins de ~12 m ne casse pas le réseau.</p>`;
+    <p class="muted small">Un réseau = des zones explorées reliées sans interruption. Une coupure GPS de moins de ~12 m ne casse pas le réseau. Classés par distance à vol d'oiseau.</p>`;
   $$('[data-net]').forEach(b => b.onclick = () => showNetwork(+b.dataset.net));
-  $('#netHide').onclick = () => { netOn = false; tabLayers(); if (conquestOn) drawConquest(); netReset(); };
+  $('#netHide').onclick = () => { netOn = false; tabLayers(); if (conquestOn) drawConquest(); else setLegend('idf', ''); netReset(); };
 }
 $('#netBtn').onclick = () => showNetwork();
+// trips outside Île-de-France stay in the lists, with a discreet flag
+const idfLabel = v => v === 'out' ? 'hors Île-de-France' : v === 'part' ? 'en partie hors Île-de-France' : '';
+const flag = v => v === 'out' || v === 'part' ? ` <small class="flag">${v === 'out' ? 'hors IDF' : 'en partie hors IDF'}</small>` : '';
+
+// ---- biggest area fully encircled by your traces (explored part, and the fog still left inside) ----
+const AREA = '#7b3fe4', POCKET = '#465468';
+const areaLayer = L.layerGroup();
+const AreaFog = L.GridLayer.extend({ createTile(c) { return paintFog(c, this.options.pockets ? pocketFog : areaFog, this.options.pockets ? POCKET : AREA); } });
+let areaFog = null, pocketFog = null, areaRes = null, areaOn = false;
+const areaFogLayer = new AreaFog({ pane: 'net', maxZoom: 19, opacity: 0.55 });
+const pocketFogLayer = new AreaFog({ pane: 'net', maxZoom: 19, opacity: 0.45, pockets: true });
+const fmtArea = m2 => m2 >= 1e6 ? (m2 / 1e6).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' km²'
+  : (m2 / 1e4).toLocaleString('fr-FR', { maximumFractionDigits: m2 < 1e5 ? 1 : 0 }) + ' ha';
+const llBounds = b => L.latLngBounds([[b[1], b[0]], [b[3], b[2]]]);
+const areaReset = () => { $('#areaOut').innerHTML = '<button id="areaBtn" class="btn">Calculer ma plus grosse aire entourée</button>'; $('#areaBtn').onclick = () => showArea(); };
+async function showArea(i = 0) {
+  if (!fog) { toast("Charge d'abord tes traces (onglet Données).", true); return; }
+  if (!areaRes) {
+    $('#areaOut').innerHTML = '<p class="muted"><span class="spin"></span> Analyse de tes traces…</p>';
+    try { areaRes = await rpc('enclosed'); } catch (e) { areaReset(); toast(e.message, true); return; }
+  }
+  const c = areaRes?.comps[i];
+  if (!c) { $('#areaOut').innerHTML = '<p class="muted">Aucune boucle fermée dans tes traces pour l\'instant.</p>'; return; }
+  c.fog ||= FogMap.deserialize(c.map); c.pfog ||= FogMap.deserialize(c.pocketMap);
+  if (netOn) { netOn = false; netReset(); }
+  setLegend('idf', `<span><i class="sq" style="background:${AREA}"></i>exploré, dans la boucle</span><span><i class="sq" style="background:${POCKET}"></i>encore dans le brouillard</span>`);
+  areaFog = c.fog; pocketFog = c.pfog; areaOn = true; areaLayer.clearLayers(); tabLayers(); areaFogLayer.redraw(); pocketFogLayer.redraw();
+  const p = c.biggest;
+  if (p) L.marker([p.lat, p.lon], { pane: 'net', interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], html: `<span class="rlab">plus grosse poche · ${fmtArea(p.area)}</span>` }) }).addTo(areaLayer);
+  fit(llBounds(c.bbox).pad(0.1));
+  const nm = await data.communeAt((c.bbox[0] + c.bbox[2]) / 2, (c.bbox[1] + c.bbox[3]) / 2).then(f => f?.nom, () => null);
+  const s = c.pockets > 1 ? 's' : '';
+  $('#areaOut').innerHTML = `
+    <div class="stat">
+      <div class="big">${fmtArea(c.enclosed)}<small>entourés par tes traces${nm ? `, autour de ${esc(nm)}` : ''}</small></div>
+      <div class="kv"><span>${c.pockets ? `dont ${fmtArea(c.fogged)} encore dans le brouillard, en ${c.pockets} poche${s}` : 'plus rien dans le brouillard à l\'intérieur'}</span><span>${c.pockets ? pct(c.fogged, c.enclosed) + ' %' : ''}</span></div>
+      ${c.idf === 'out' || c.idf === 'part' ? `<div class="kv"><span>${idfLabel(c.idf)}</span><span></span></div>` : ''}
+    </div>
+    ${p ? `<div class="row wrap"><button id="areaPocket" class="btn small">Voir la plus grosse poche · ${fmtArea(p.area)}</button></div>` : ''}
+    <div class="row wrap">${areaRes.comps.map((x, j) => `<button class="btn small ${j === i ? 'primary' : ''}" data-area="${j}">${j === 0 ? 'La plus grosse' : '#' + (j + 1)} · ${fmtArea(x.enclosed)}${flag(x.idf)}</button>`).join('')}
+    <button id="areaHide" class="btn small ghost">Masquer</button></div>
+    <p class="muted small">Une aire entourée = tout ce qui est enfermé par tes traces. Une coupure de moins de ~12 m ne rouvre pas la boucle.</p>`;
+  $$('[data-area]').forEach(b => b.onclick = () => showArea(+b.dataset.area));
+  $('#areaPocket')?.addEventListener('click', () => fit(llBounds(p.bbox).pad(0.3)));
+  $('#areaHide').onclick = () => { areaOn = false; tabLayers(); if (conquestOn) drawConquest(); else setLegend('idf', ''); areaReset(); };
+}
+$('#areaBtn').onclick = () => showArea();
 
 // ---------------- commune search: all local, from the limits saved on the phone ----------------
 function addRecent(f) {
@@ -893,7 +941,7 @@ $('#wipeYes').onclick = async () => {
   if (dbx.isConnected()) await dbx.disconnect();
   await rpc('setFog', null); await rpc('closeDb');
   await wipeAll();
-  fog = null; fogMeta = null; current = null; routes = []; pcts = {}; touched = touchedP = null; netRes = null; netOn = false; hideConquest(); netReset(); stopWatch();
+  fog = null; fogMeta = null; current = null; routes = []; pcts = {}; touched = touchedP = null; netRes = null; netOn = false; areaRes = null; areaOn = false; hideConquest(); netReset(); areaReset(); stopWatch();
   [streetsLayer, outlineLayer, routeLayer, markerLayer, hlLayer].forEach(l => l.clearLayers());
   fogLayer.redraw(); $('#communeOut').innerHTML = ''; $('#routeOut').innerHTML = ''; $('#communeQ').value = ''; drawRecents();
   for (const k in legendFor) delete legendFor[k]; $('#legend').hidden = true; setHead('commune', 'Commune'); setHead('route', 'Itinéraire');

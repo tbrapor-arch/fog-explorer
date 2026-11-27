@@ -1,14 +1,15 @@
 // Heavy computing, off the main thread so the map never freezes: matching streets with your
-// traces, commune statistics, routes, biggest network. Runs in this browser like the rest:
-// the traces it receives come from the page and go nowhere else.
+// traces, commune statistics, routes, biggest network, biggest encircled area. Runs in this
+// browser like the rest: the traces it receives come from the page and go nowhere else.
 import { FogMap, WORLD } from './fog.js';
-import { buildNetwork, summarize, inGeometry, km } from './streets.js';
+import { buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
 import { Graph, routesAB, routesLoop, routeCommune } from './route.js';
-import { largestNetworks } from './network.js';
+import { largestNetworks, components } from './network.js';
+import { enclosedAreas } from './enclosed.js';
 import * as data from './data.js';
 import { closeDb } from './store.js';
 
-let fog = null, touchedCache = null, netCache = null;
+let fog = null, touchedCache = null, netCache = null, areaCache = null, compCache = null, idfP = null, appBase = null;
 const ll = p => [p[1], p[0]];
 const midIn = (net, geom) => s => { const a = net.nodes.get(s.a), b = net.nodes.get(s.b); return inGeometry((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, geom); };
 
@@ -27,11 +28,25 @@ function packLines(net, filter) {
   flush();
   return out;
 }
+// Inside Île-de-France or not, from a sample of a piece's points: 'in', 'part' or 'out' (null if
+// the departments are unavailable). A point counts as inside if it or a point ~150 m around it is in
+// a department: the published outlines are simplified, this keeps borders and slivers from flagging.
+const idfDepts = () => (idfP ||= fetch(new URL('geo/departements-idf.geojson', appBase))
+  .then(r => r.json()).then(g => g.features.map(f => ({ geom: f.geometry, bb: geomBbox(f.geometry) }))).catch(() => (idfP = null)));
+async function idfTag(pts) {
+  const depts = await idfDepts();
+  if (!depts || !pts?.length) return null;
+  const inIdf = (lon, lat) => depts.some(d => lat >= d.bb[0] && lat <= d.bb[2] && lon >= d.bb[1] && lon <= d.bb[3] && inGeometry(lon, lat, d.geom));
+  const D = 0.002;
+  let ins = 0;
+  for (const [lon, lat] of pts) if ([[0, 0], [D, 0], [-D, 0], [0, D], [0, -D]].some(([a, b]) => inIdf(lon + a * 1.5, lat + b))) ins++;
+  return ins === pts.length ? 'in' : ins === 0 ? 'out' : 'part';
+}
 const pctOf = st => ({ p: st.roads.total ? st.roads.done / st.roads.total : 0, fin: st.finished, n: st.streets, km: st.roads.total });
 
 const api = {
-  init({ base }) { data.setBase(base); },
-  setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = null; },
+  init({ base }) { data.setBase(base); appBase = base; },
+  setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,
 
   // full analysis of an area: statistics, streets left to finish, and the lines to draw
@@ -87,10 +102,22 @@ const api = {
     return (touchedCache = counts);
   },
 
-  network() {
+  async network() {
     if (!fog) return null;
-    netCache ||= largestNetworks(fog, { gap: 2 });
-    return { pieces: netCache.pieces, comps: netCache.comps.map(c => ({ pixels: c.pixels, share: c.share, a: c.a, b: c.b, dist: c.dist, map: c.map.serialize() })) };
+    compCache ||= components(fog, 2);
+    const r = netCache ||= largestNetworks(fog, { gap: 2, comps: compCache });
+    for (const c of r.comps) if (c.idf === undefined) c.idf = await idfTag(c.sample);
+    return { pieces: r.pieces, comps: r.comps.map(c => ({ pixels: c.pixels, share: c.share, a: c.a, b: c.b, dist: c.dist, idf: c.idf, map: c.map.serialize() })) };
+  },
+
+  // biggest areas fully encircled by your traces (see enclosed.js)
+  async enclosed() {
+    if (!fog) return null;
+    compCache ||= components(fog, 2);
+    const r = areaCache ||= enclosedAreas(fog, { gap: 2, comps: compCache });
+    for (const c of r.comps) if (c.idf === undefined) c.idf = await idfTag(c.sample);
+    return { comps: r.comps.map(c => ({ pixels: c.pixels, enclosed: c.enclosed, fogged: c.fogged, pockets: c.pockets.length, biggest: c.pockets[0] || null,
+      bbox: c.bbox, scale: c.scale, idf: c.idf, map: c.map.serialize(), pocketMap: c.pocketMap.serialize() })) };
   },
 
   stations: ({ bbox }) => data.loadStations(bbox),
