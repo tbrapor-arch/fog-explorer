@@ -21,7 +21,9 @@ async function tx(mode, fn) {
   return new Promise((res, rej) => {
     let t;
     try { t = db.transaction(STORE, mode); } catch (e) { dbp = null; rej(e); return; }
-    const out = fn(t.objectStore(STORE));
+    let out;
+    try { out = fn(t.objectStore(STORE)); }
+    catch (e) { t.abort(); rej(e); return; }
     t.oncomplete = () => res(out?.result);
     t.onerror = t.onabort = () => rej(t.error);
   });
@@ -37,14 +39,49 @@ export const idbEach = (prefix, fn) => tx('readwrite', s => {
   r.onsuccess = () => { const c = r.result; if (!c) return; fn(c.key, c.value, c, s); c.continue(); };
 }).catch(() => undefined);
 export async function closeDb() { if (dbp) { try { (await dbp).close(); } catch (e) {} dbp = null; } }
+// A Dropbox revision is valid only for the traces committed alongside it.
+export const saveTraces = (snapshot, cache) => tx('readwrite', s => {
+  s.put(snapshot, 'fog');
+  if (cache) s.put(cache, 'dbxCache');
+  else s.delete('dbxCache');
+});
+
+const preferences = ['tol', 'base', 'charm', 'fogStyle', 'fogStyle2', 'conqDept', 'conqView',
+  'lastCommune', 'recents', 'allDownloaded', 'dbx_auto', 'dbx_folder', 'dbx_key', 'dbx_refresh', 'dbxLast'];
+const prefix = 'fog-explorer:';
+// Migrate the original unprefixed preferences once, before the first read.
+// Leave generic keys alone if their values do not match Fog Explorer.
+function migratePreferences() {
+  try {
+    if (localStorage.getItem(prefix + 'migrated')) return;
+    for (const k of preferences) {
+      const v = localStorage.getItem(k);
+      if (v === null) continue;
+      if (k === 'base' && !['epure', 'osmfr', 'osm'].includes(v)) continue;
+      if (k === 'tol' && !/^[1-4]$/.test(v)) continue;
+      if (k === 'charm' && !/^[01]$/.test(v)) continue;
+      if (k === 'recents') {
+        try {
+          const recent = JSON.parse(v);
+          if (!Array.isArray(recent) || !recent.every(x => x?.code && x.nom)) continue;
+        } catch { continue; }
+      }
+      localStorage.setItem(prefix + k, v);
+      localStorage.removeItem(k);
+    }
+    localStorage.setItem(prefix + 'migrated', '1');
+  } catch { /* Web Storage unavailable */ }
+}
+if (typeof document !== 'undefined') migratePreferences();
+
 export async function wipeAll() {
-  try { localStorage.clear(); } catch (e) {}
-  try { sessionStorage.clear(); } catch (e) {}
-  await closeDb();
-  await new Promise(res => { const r = indexedDB.deleteDatabase(DB); r.onsuccess = r.onerror = r.onblocked = () => res(); });
+  // GitHub Pages apps share Web Storage. Only the IndexedDB store is private to this app.
+  await tx('readwrite', s => s.clear());
+  for (const k of preferences) localStorage.removeItem(prefix + k);
+  for (const k of ['dbx_verifier', 'dbx_state']) sessionStorage.removeItem(k);
 }
 export const ls = {
-  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
-  del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+  get(k) { try { return localStorage.getItem(prefix + k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(prefix + k, v); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(prefix + k); } catch (e) {} },
 };

@@ -1,7 +1,7 @@
 import { FogMap, fogFromSnapshot } from './fog.js';
 import { inGeometry, distM, km } from './streets.js';
 import { toGPX, toKML } from './route.js';
-import { idbGet, idbSet, wipeAll, ls } from './store.js';
+import { idbGet, idbSet, saveTraces, wipeAll, ls } from './store.js';
 import * as dbx from './dropbox.js';
 import * as data from './data.js';
 
@@ -181,12 +181,18 @@ function fogStatus(meta = fogMeta) {
   chip(d ? 'Traces du ' + d : 'Traces chargées', 'ok');
   $('#dataStatus').textContent = `${fog.countPixels().toLocaleString('fr-FR')} pixels explorés (≈ ${(fog.countPixels() * 40 / 1e6).toFixed(1)} km²) · source : ${meta?.source || '?'}${d ? ' · ' + d : ''}`;
 }
-async function setFog(f, meta) {
-  fog = f; touched = touchedP = null; netRes = null; areaRes = null;
+let importing = false, wiping = false;
+function lockImport(busy) {
+  importing = busy;
+  for (const id of ['fileIn', 'dbxSync', 'dbxOff', 'wipeYes']) $('#' + id).disabled = busy;
+}
+async function setFog(f, meta, cache) {
   const ser = f.serialize();
-  rpc('setFog', ser);
-  fogLayer.redraw(); fogStatus(meta);
-  await idbSet('fog', { ...ser, meta });
+  try { await saveTraces({ ...ser, meta }, cache); }
+  catch { throw new Error("Impossible d’enregistrer les traces. Vérifie l’espace disponible sur cet appareil."); }
+  fog = f; fogMeta = meta; touched = touchedP = null; netRes = null; areaRes = null;
+  await rpc('setFog', ser);
+  fogLayer.redraw(); fogStatus();
   if (current) analyze(current, false);
   if (conquestOn) showConquest();
 }
@@ -233,7 +239,11 @@ function levelFromPct(p, touchedOrPos) {
   for (let i = LEVELS.length - 1; i >= 2; i--) if (p >= LEVEL_MIN[i]) return i;
   return touchedOrPos || p > 0 ? 1 : 0;
 }
-let pcts = {}; const pctsReady = idbGet('pcts').then(v => { if (v) pcts = v; });
+let pcts = {};
+const pctsReady = idbGet('pcts').then(v => { if (v?.radius === radius && v.values) pcts = v.values; });
+function persistStats() {
+  if (!wiping) return idbSet('pcts', { radius, values: pcts });
+}
 let touched = null, touchedP = null;
 const ensureTouched = () => touchedP ||= rpc('touched').then(c => (touched = c));
 // a commune's % is recomputed only when you have new traces in it (its explored-pixel count changed)
@@ -241,9 +251,10 @@ const pxIn = code => touched ? (touched[code] || 0) : undefined;
 const beenIn = code => (touched?.[code] || 0) >= 4;
 const isStale = code => { const e = pcts[code]; if (!e) return beenIn(code); if (e.px === undefined) return true; return touched ? e.px !== pxIn(code) : false; };
 const levelOf = code => { const p = pcts[code]?.p; return p !== undefined ? levelFromPct(p, beenIn(code) || !touched) : beenIn(code) ? 1 : 0; };
-async function savePct(code, e) {
+async function savePct(code, e, target = pcts) {
   try { await ensureTouched(); } catch (err) {}
-  pcts[code] = { ...e, t: Date.now(), px: pxIn(code) }; idbSet('pcts', pcts);
+  if (target !== pcts) return;
+  pcts[code] = { ...e, t: Date.now(), px: pxIn(code) }; persistStats();
   if (conquestOn) drawConquest();
 }
 const lvDot = lv => `<i class="lvdot" style="background:var(--lv${lv})"></i>`;
@@ -452,20 +463,22 @@ $('#idfBtn').onclick = () => {
 };
 let calcStop = false;
 async function calcAll() {
+  const target = pcts;
   const list = idfFeats.filter(f => isStale(f.code));
   const btn = $('#conquestCalc'), prog = $('#conquestProg');
   calcStop = false; btn.textContent = 'Arrêter'; btn.onclick = () => (calcStop = true); prog.hidden = false;
   const online = !(await data.getManifest());
-  for (let i = 0; i < list.length && !calcStop; i++) {
+  for (let i = 0; i < list.length && !calcStop && target === pcts; i++) {
     const f = list[i];
     prog.textContent = `${i + 1}/${list.length} : ${f.nom}…`;
     try {
-      pcts[f.code] = { ...(await rpc('stats', { code: f.code, radius })), t: Date.now(), px: pxIn(f.code) };
-      if (i % 10 === 9) idbSet('pcts', pcts);
+      target[f.code] = { ...(await rpc('stats', { code: f.code, radius })), t: Date.now(), px: pxIn(f.code) };
+      if (i % 10 === 9) persistStats();
       if (online) await new Promise(r => setTimeout(r, 1500)); // be gentle with the free Overpass servers
     } catch (e) { prog.textContent = e.message; await new Promise(r => setTimeout(r, 5000)); }
   }
-  idbSet('pcts', pcts);
+  if (target !== pcts) return;
+  persistStats();
   drawConquest();
 }
 
@@ -700,11 +713,12 @@ $$('[data-pick]').forEach(b => b.onclick = () => {
 });
 // tap anywhere on the map: quick stats of the commune there
 async function quickStats(f) {
+  const target = pcts;
   if (!pcts[f.code] || isStale(f.code)) {
-    pcts[f.code] = { ...(await rpc('stats', { code: f.code, radius })), t: Date.now(), px: pxIn(f.code) };
-    idbSet('pcts', pcts);
+    target[f.code] = { ...(await rpc('stats', { code: f.code, radius })), t: Date.now(), px: pxIn(f.code) };
+    persistStats();
   }
-  return pcts[f.code];
+  return target[f.code];
 }
 async function tapStats(latlng) {
   if (!fog) return;
@@ -864,16 +878,16 @@ function gmapsUrl(r) {
 
 // ---------------- data: file + Dropbox ----------------
 $('#fileIn').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
+  const f = e.target.files[0]; if (!f || importing || wiping) return;
+  lockImport(true);
   chip('Lecture du snapshot…', 'busy');
   try {
     const fg = await fogFromSnapshot(await f.arrayBuffer());
-    fogMeta = { source: f.name, date: f.lastModified };
-    await setFog(fg, fogMeta);
+    await setFog(fg, { source: f.name, date: f.lastModified });
     toast('Traces chargées.');
     if (!current) startCommune();
   } catch (err) { toast(err.message, true); fogStatus(); }
-  e.target.value = '';
+  finally { lockImport(false); e.target.value = ''; }
 };
 
 $('#redir').textContent = dbx.redirectUri();
@@ -891,18 +905,17 @@ $('#dbxConnect').onclick = async () => { dbx.setAppKey($('#dbxKey').value); try 
 $('#dbxOff').onclick = async () => { await dbx.disconnect(); dbxUi(); toast('Dropbox déconnecté.'); };
 $('#dbxSync').onclick = () => syncDropbox();
 async function syncDropbox() {
+  if (importing || wiping) return;
+  lockImport(true);
   chip('Synchro Dropbox…', 'busy');
   try {
-    const cache = (await idbGet('dbxCache')) || {};
+    const cache = fogMeta?.dropbox ? await idbGet('dbxCache') || {} : {};
     const r = await dbx.sync(cache, msg => chip(msg, 'busy'));
     $('#dbxFolder').value = dbx.folder();
-    if (r.unchanged && fog) { fogStatus(); }
+    if (r.unchanged) { fogStatus(); }
     else {
-      if (r.unchanged) { await idbSet('dbxCache', {}); return syncDropbox(); } // no local traces anymore: fetch again
-      await idbSet('dbxCache', r.cache);
       const had = !!fog;
-      fogMeta = { source: 'Dropbox, ' + r.source, date: r.date };
-      await setFog(r.fog, fogMeta);
+      await setFog(r.fog, { source: 'Dropbox, ' + r.source, date: r.date, dropbox: true }, r.cache);
       if (!had && !current) startCommune();
     }
     const when = new Date(r.date).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
@@ -912,6 +925,7 @@ async function syncDropbox() {
     ls.set('dbxLast', $('#dbxStatus').innerHTML);
     if (!r.unchanged) toast(r.kind === 'sync' ? 'Nouvelles traces reçues (synchro auto Dropbox).' : 'Traces chargées depuis le dernier snapshot Dropbox.');
   } catch (e) { toast(e.message, true); fogStatus(); dbxUi(); }
+  finally { lockImport(false); }
 }
 
 $('#fogSel').value = fogStyle;
@@ -946,21 +960,34 @@ $('#prefetch').onclick = () => locate(async ll => {
   btn.disabled = false;
 });
 $('#tol').value = radius; $('#tolV').textContent = Math.round(radius * 6);
-$('#tol').oninput = e => { radius = +e.target.value; $('#tolV').textContent = Math.round(radius * 6); };
-$('#tol').onchange = () => { ls.set('tol', radius); if (current) analyze(current, false); };
+$('#tol').oninput = e => { $('#tolV').textContent = Math.round(e.target.value * 6); };
+$('#tol').onchange = e => {
+  if (radius === +e.target.value) return;
+  radius = +e.target.value;
+  ls.set('tol', radius);
+  pcts = {};
+  persistStats();
+  map.closePopup();
+  if (conquestOn) drawConquest();
+  if (current) analyze(current, false);
+};
 
 $('#wipe').onclick = () => ($('#wipeConfirm').hidden = false);
 $('#wipeNo').onclick = () => ($('#wipeConfirm').hidden = true);
 $('#wipeYes').onclick = async () => {
-  if (dbx.isConnected()) await dbx.disconnect();
-  await rpc('setFog', null); await rpc('closeDb');
-  await wipeAll();
-  fog = null; fogMeta = null; current = null; routes = []; pcts = {}; touched = touchedP = null; netRes = null; netOn = false; areaRes = null; areaOn = false; hideConquest(); netReset(); areaReset(); stopWatch();
-  [streetsLayer, outlineLayer, routeLayer, markerLayer, hlLayer].forEach(l => l.clearLayers());
-  fogLayer.redraw(); $('#communeOut').innerHTML = ''; $('#routeOut').innerHTML = ''; $('#communeQ').value = ''; drawRecents();
-  for (const k in legendFor) delete legendFor[k]; $('#legend').hidden = true; setHead('commune', 'Commune'); setHead('route', 'Itinéraire');
-  $('#wipeConfirm').hidden = true; $('#dbxKey').value = ''; dbxUi(); fogStatus(null); dataUi();
-  toast('Toutes tes données ont été effacées de cet appareil.');
+  if (importing || wiping) return;
+  wiping = true;
+  calcStop = true;
+  stopWatch();
+  try {
+    if (dbx.isConnected()) await dbx.disconnect();
+    await wipeAll();
+    location.reload();
+  } catch {
+    wiping = false;
+    dbxUi();
+    toast("Effacement incomplet. Vérifie l’accès au stockage du navigateur puis réessaie.", true);
+  }
 };
 
 // ---------------- startup ----------------
@@ -971,8 +998,9 @@ function startCommune() {
 }
 (async () => {
   dbxUi(); drawRecents();
+  let redirected = false;
   try {
-    if (await dbx.handleRedirect()) { dbxUi(); toast('Dropbox connecté.'); showTab('data'); await syncDropbox(); }
+    if (await dbx.handleRedirect()) { dbxUi(); toast('Dropbox connecté.'); showTab('data'); redirected = true; }
   } catch (e) { toast(e.message, true); }
   const saved = await idbGet('fog');
   if (saved?.keys && !fog) {
@@ -982,7 +1010,8 @@ function startCommune() {
   }
   fogStatus();
   await pctsReady;
-  if (dbx.isConnected() && ls.get('dbx_auto') !== '0' && !new URLSearchParams(location.search).has('nosync')) syncDropbox();
+  if (redirected) await syncDropbox();
+  else if (dbx.isConnected() && ls.get('dbx_auto') !== '0' && !new URLSearchParams(location.search).has('nosync')) syncDropbox();
   if (!fog) {
     showTab('data');
     $('#communeOut').innerHTML = `<div class="empty"><b>Commence par tes traces.</b> Dans Fog of World : Réglages → Snapshot → Take Snapshot, puis charge le fichier .fwss dans Données. Ou connecte Dropbox pour que ce soit automatique.</div>`;
