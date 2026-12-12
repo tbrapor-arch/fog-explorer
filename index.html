@@ -36,6 +36,7 @@
   </button>
 </div>
 
+<div id="pickHint" class="toast" hidden><span></span><button type="button">Annuler</button></div>
 <div id="toast" class="toast" role="alert" hidden></div>
 
 <section id="sheet" class="sheet" aria-label="Panneau">
@@ -82,6 +83,7 @@
       <div class="row">
         <input id="toQ" type="search" placeholder="Adresse" autocomplete="off">
         <button class="btn small" data-gps="to" title="Ma position">GPS</button>
+        <button class="btn small" data-station="to" title="Arriver à une gare">Gare</button>
         <button class="btn small" data-pick="to" title="Toucher la carte">Carte</button>
       </div>
       <ul class="suggest" data-for="toQ" hidden></ul>

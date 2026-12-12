@@ -123,9 +123,12 @@ export class Graph {
     });
   }
   // Dijkstra; stops early at `to` if given. used: Set of segs already walked (count as explored)
-  run(from, to, alpha, penalty, used) {
+  run(from, to, alpha, penalty, used, measure = false) {
     const n = this.coords.length, dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), prevSeg = new Int32Array(n).fill(-1);
     const segs = this.segs, mult = this.mult, h = new Heap();
+    // Cost includes preferences and penalties. Keep physical metres separately for loops.
+    const metres = measure ? new Float64Array(n).fill(Infinity) : null;
+    if (metres) metres[from] = 0;
     dist[from] = 0; h.push(0, from);
     while (h.size) {
       const u = h.pop();
@@ -138,10 +141,10 @@ export class Graph {
         let c = s.len * (fresh ? alpha : 1) * mult[si];
         if (penalty && penalty.has(si)) c *= penalty.get(si);
         const nd = du + c;
-        if (nd < dist[v] - 1e-9) { dist[v] = nd; prev[v] = u; prevSeg[v] = si; h.push(nd, v); }
+        if (nd < dist[v] - 1e-9) { dist[v] = nd; prev[v] = u; prevSeg[v] = si; if (metres) metres[v] = metres[u] + s.len; h.push(nd, v); }
       }
     }
-    return { dist, prev, prevSeg };
+    return { dist, prev, prevSeg, metres };
   }
   pathTo(t, from, to) {
     if (from !== to && t.prev[to] < 0) return null;
@@ -196,34 +199,65 @@ export function routesAB(g, a, b) {
   return out;
 }
 
-// Loop of ~targetM metres: go to a waypoint, come back avoiding the outward segments.
+// Pick a first waypoint in each direction using actual walking distances. From
+// each waypoint one more tree gives all possible second turns at once. The
+// start tree is also the return tree because the pedestrian graph is undirected.
 export function routesLoop(g, start, targetM) {
-  const [lon0, lat0] = g.coords[start];
-  const cands = [];
-  for (const radiusF of [0.28, 0.36]) {
-    for (let k = 0; k < 12; k++) {
-      const ang = k * Math.PI / 6, r = targetM * radiusF;
-      const lat = lat0 + (r * Math.cos(ang)) / 111320;
-      const lon = lon0 + (r * Math.sin(ang)) / (111320 * Math.cos(lat0 * Math.PI / 180));
-      const wp = g.nearest(lon, lat);
-      if (wp.node < 0 || wp.dist > r * 0.5) continue;
-      const out = g.shortest(start, wp.node, 0.4);
-      if (!out) continue;
-      const pen = new Map(out.segs.map(s => [s, 4]));
-      const back = g.shortest(wp.node, start, 0.4, pen);
-      if (!back) continue;
-      const d = g.describe([out, back]);
-      if (d.len < targetM * 0.6 || d.len > targetM * 1.5) continue;
-      cands.push({ ...d, score: d.fresh - Math.abs(d.len - targetM) * 0.5, ang: k });
+  if (!g.coords[start] || !(targetM > 0)) return [];
+  const [lon, lat] = g.coords[start], scale = Math.cos(lat * Math.PI / 180);
+  const home = g.run(start, -1, 0.6, null, null, true);
+  const sector = new Uint8Array(g.coords.length), anchors = new Map(), candidates = [];
+  for (let v = 0; v < g.coords.length; v++) {
+    const [x, y] = g.coords[v];
+    const k = sector[v] = (Math.round(Math.atan2(y - lat, (x - lon) * scale) * 6 / Math.PI) + 12) % 12;
+    const d = home.metres[v];
+    if (d < targetM * 0.12 || d > targetM * 0.55) continue;
+    const error = Math.abs(d - targetM * (k % 2 ? 0.39 : 0.31));
+    if (!anchors.has(k) || error < anchors.get(k).error) anchors.set(k, { v, error });
+  }
+  for (const { v } of anchors.values()) {
+    const first = g.pathTo(home, start, v);
+    const penalty = new Map(first.segs.map(si => [si, 5]));
+    const onward = g.run(v, -1, 0.6, penalty, null, true);
+    // Keep a small, geographically varied shortlist before unpacking paths.
+    const turns = new Map();
+    for (let w = 0; w < sector.length; w++) {
+      // Turning back along the same edge adds distance without exploring a street.
+      if (w !== start && onward.prevSeg[w] === home.prevSeg[w]) continue;
+      const length = home.metres[v] + onward.metres[w] + home.metres[w];
+      const error = Math.abs(length - targetM);
+      if (error > targetM * 0.15) continue;
+      const key = w === start ? -1 : sector[w];
+      if (!turns.has(key) || error < turns.get(key).error) turns.set(key, { w, error });
+    }
+    for (const { w, error } of turns.values()) {
+      const back = g.pathTo(home, start, w);
+      back.path.reverse();
+      back.segs.reverse();
+      const d = g.describe([first, g.pathTo(onward, v, w), back]);
+      const unique = new Set(d.segs);
+      let repeated = d.len;
+      for (const si of unique) repeated -= g.segs[si].len;
+      repeated = Math.max(0, repeated);
+      // A dead end with no cycle is an out-and-back, not a loop.
+      if (repeated >= d.len * 0.45) continue;
+      const score = targetM * d.fresh / d.len - 4 * error - 3 * repeated;
+      candidates.push({ ...d, unique, repeated, score, error });
     }
   }
-  cands.sort((x, y) => y.score - x.score);
-  const pick = [];
-  for (const c of cands) {
-    if (pick.some(p => Math.abs(p.ang - c.ang) < 2 || Math.abs(p.ang - c.ang) > 10)) continue;
-    pick.push(c); if (pick.length === 3) break;
+  const close = candidates.some(c => c.error <= targetM * 0.05);
+  const picks = [];
+  for (const c of candidates.sort((a, b) => b.score - a.score)) {
+    if (close && c.error > targetM * 0.05) continue;
+    if (picks.some(p => {
+      let shared = 0;
+      for (const si of c.unique) if (p.unique.has(si)) shared += g.segs[si].len;
+      return shared > 0.65 * Math.min(c.len - c.repeated, p.len - p.repeated);
+    })) continue;
+    picks.push(c);
+    if (picks.length === 3) break;
   }
-  return pick.map((p, i) => ({ ...p, label: ['Boucle A', 'Boucle B', 'Boucle C'][i] }));
+  return picks.map(({ unique, ...r }, i) => ({ ...r, label: 'Boucle ' + 'ABC'[i] }));
 }
 
 export function toGPX(coords, name) {

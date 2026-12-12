@@ -190,6 +190,7 @@ async function setFog(f, meta, cache) {
   const ser = f.serialize();
   try { await saveTraces({ ...ser, meta }, cache); }
   catch { throw new Error("Impossible d’enregistrer les traces. Vérifie l’espace disponible sur cet appareil."); }
+  clearRoute();
   fog = f; fogMeta = meta; touched = touchedP = null; netRes = null; areaRes = null;
   await rpc('setFog', ser);
   fogLayer.redraw(); fogStatus();
@@ -221,6 +222,7 @@ function tabLayers() {
   $('#idfBtn').setAttribute('aria-pressed', curTab === 'idf' && conquestOn);
 }
 function selectTab(t) {
+  if (curTab === 'route' && t !== curTab) cancelChoice();
   curTab = t;
   $$('.nav button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === t));
   $$('.pane').forEach(p => (p.hidden = p.dataset.pane !== t));
@@ -275,6 +277,7 @@ function drawStreets(lines) {
 }
 
 async function analyze(area, fitView = true) {
+  if (mode === 'com' && current !== area) clearRoute();
   current = area; const tok = ++anaTok;
   const out = $('#communeOut');
   setHead('commune', area.name[0].toUpperCase() + area.name.slice(1));
@@ -658,12 +661,20 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = -1; }
   else if (!document.hidden && watchId === -1) watchId = navigator.geolocation.watchPosition(showMe, () => stopWatch(), { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
 });
-function locate(cb) {
+function locate(cb, active = () => true, onFailure) {
   if (me && Date.now() - me.t < 15000) { cb(me.ll); return; }
-  if (!navigator.geolocation) { toast('Géolocalisation non disponible.', true); return; }
-  chip('Localisation…', 'busy');
-  navigator.geolocation.getCurrentPosition(p => { fogStatus(); cb([p.coords.longitude, p.coords.latitude]); },
-    () => { fogStatus(); toast('Position refusée ou indisponible.', true); }, { enableHighAccuracy: true, timeout: 15000 });
+  const fail = () => {
+    if (!active()) return;
+    if (onFailure) onFailure(); else fogStatus();
+    toast('GPS indisponible. Vérifie la permission ou choisis un point sur la carte.', true);
+  };
+  if (!navigator.geolocation) return fail();
+  if (!onFailure) chip('Localisation…', 'busy');
+  navigator.geolocation.getCurrentPosition(p => {
+    if (!active()) return;
+    if (!onFailure) fogStatus();
+    cb([p.coords.longitude, p.coords.latitude]);
+  }, fail, { enableHighAccuracy: true, timeout: 15000 });
 }
 
 // ---------------- addresses ----------------
@@ -679,9 +690,13 @@ async function geocode(q) {
 }
 const pts = { from: null, to: null };
 function setPoint(which, lonlat, label) {
+  cancelChoice();
+  clearRoute();
   pts[which] = lonlat;
   $(which === 'from' ? '#fromQ' : '#toQ').value = label || `${lonlat[1].toFixed(5)}, ${lonlat[0].toFixed(5)}`;
   drawMarkers();
+  if (phone()) setSheet('half');
+  fit(L.latLngBounds([[lonlat[1], lonlat[0]]]), 15);
 }
 function drawMarkers() {
   markerLayer.clearLayers();
@@ -690,26 +705,77 @@ function drawMarkers() {
     L.marker([pts[k][1], pts[k][0]], { icon: L.divIcon({ className: '', html: `<div class="pin">${txt}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(markerLayer);
   }
 }
-for (const id of ['fromQ', 'toQ']) {
-  const inp = $('#' + id), ul = $(`.suggest[data-for="${id}"]`), which = id === 'fromQ' ? 'from' : 'to';
-  let t;
+// Only the latest choice may update a point, even when GPS or a search returns late.
+let choice = 0, picking = null, addressTimer;
+function cancelChoice() {
+  choice++;
+  clearTimeout(addressTimer);
+  picking = null;
+  $('#pickHint').hidden = true;
+  $('#map').classList.remove('picking');
+  $$('.suggest[data-for]').forEach(ul => { ul.hidden = true; });
+  $$('[data-pick], [data-station]').forEach(b => {
+    b.classList.remove('picking');
+    b.setAttribute('aria-pressed', false);
+  });
+  $$('[data-gps]').forEach(b => { b.textContent = 'GPS'; b.removeAttribute('aria-busy'); });
+}
+function stopPicking() { cancelChoice(); sheetOpen(); }
+$('#pickHint button').onclick = stopPicking;
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && curTab === 'route') stopPicking();
+});
+document.addEventListener('click', e => {
+  if (curTab === 'route' && !picking && !e.target.closest('.field, .suggest')) cancelChoice();
+});
+function showChoices(ul) {
+  ul.hidden = false;
+  if (phone()) setSheet('full');
+  ul.closest('.field').scrollIntoView({ block: 'start' });
+}
+for (const which of ['from', 'to']) {
+  const inp = $('#' + which + 'Q'), ul = $('.suggest[data-for="' + which + 'Q"]');
+  inp.addEventListener('focus', cancelChoice);
   inp.addEventListener('input', () => {
-    clearTimeout(t); pts[which] = null;
-    const q = inp.value.trim(); if (q.length < 3) { ul.hidden = true; return; }
-    t = setTimeout(async () => {
+    cancelChoice();
+    pts[which] = null;
+    clearRoute();
+    drawMarkers();
+    const q = inp.value.trim(), token = choice;
+    if (q.length < 3) return;
+    addressTimer = setTimeout(async () => {
       const f = await geocode(q);
+      if (token !== choice) return;
       ul.innerHTML = f.map((x, i) => `<li data-i="${i}">${esc(x.properties.label)}</li>`).join('') || '<li class="muted">Aucune adresse trouvée</li>';
-      ul.hidden = false;
-      ul.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => { const x = f[+li.dataset.i]; ul.hidden = true; setPoint(which, x.geometry.coordinates, x.properties.label); });
+      showChoices(ul);
+      ul.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => {
+        const x = f[+li.dataset.i];
+        setPoint(which, x.geometry.coordinates, x.properties.label);
+      });
     }, 300);
   });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !ul.hidden) ul.querySelector('li[data-i]')?.click();
+  });
 }
-$$('[data-gps]').forEach(b => b.onclick = () => locate(ll => { setPoint(b.dataset.gps, ll, 'Ma position'); map.setView([ll[1], ll[0]], 15); }));
-let picking = null;
+$$('[data-gps]').forEach(b => b.onclick = () => {
+  cancelChoice();
+  const token = choice;
+  b.textContent = 'GPS…';
+  b.setAttribute('aria-busy', true);
+  locate(ll => setPoint(b.dataset.gps, ll, 'Ma position'), () => token === choice, cancelChoice);
+});
 $$('[data-pick]').forEach(b => b.onclick = () => {
-  picking = picking === b.dataset.pick ? null : b.dataset.pick;
-  $$('[data-pick]').forEach(x => x.classList.toggle('picking', x.dataset.pick === picking));
-  if (picking) { toast('Touche la carte pour placer le point.'); sheetPeek(); }
+  if (picking === b.dataset.pick) return stopPicking();
+  cancelChoice();
+  picking = b.dataset.pick;
+  b.classList.add('picking');
+  b.setAttribute('aria-pressed', true);
+  $('#pickHint span').textContent = picking === 'from' ? 'Touche la carte pour le départ' : 'Touche la carte pour l’arrivée';
+  $('#pickHint').hidden = false;
+  $('#map').classList.add('picking');
+  map.closePopup();
+  sheetPeek();
 });
 // tap anywhere on the map: quick stats of the commune there
 async function quickStats(f) {
@@ -740,14 +806,14 @@ async function tapStats(latlng) {
 map.on('click', e => {
   if (!picking) { tapStats(e.latlng); return; }
   setPoint(picking, [e.latlng.lng, e.latlng.lat]);
-  picking = null; $$('[data-pick]').forEach(x => x.classList.remove('picking'));
-  sheetOpen();
 });
 
 // ---------------- routing ----------------
 let mode = 'ab';
 const MODES = { ab: '#modeAB', loop: '#modeLoop', com: '#modeCom' };
 function setMode(m) {
+  cancelChoice();
+  if (m !== mode) clearRoute();
   mode = m;
   for (const [k, sel] of Object.entries(MODES)) { $(sel).classList.toggle('on', k === m); $(sel).setAttribute('aria-checked', k === m); }
   $('#toField').hidden = m !== 'ab'; $('#loopField').hidden = m !== 'loop'; $('#comField').hidden = m !== 'com';
@@ -760,20 +826,33 @@ $('#comKm').oninput = e => ($('#comKmV').textContent = e.target.value);
 $('#charm').checked = ls.get('charm') !== '0';
 $('#charm').onchange = e => ls.set('charm', e.target.checked ? '1' : '0');
 
-// start from a station (RER, Transilien, métro, tram)
-$('[data-station="from"]').onclick = async () => {
-  const ul = $('.suggest[data-for="fromQ"]');
-  const ref = pts.from || (current?.geom ? null : [map.getCenter().lng, map.getCenter().lat]);
-  const bbox = current?.geom && !pts.from ? padBbox([[current.bbox[1], current.bbox[0]], [current.bbox[3], current.bbox[2]]], 800) : padBbox([ref], 2500);
-  ul.innerHTML = '<li class="muted"><span class="spin"></span> Recherche des gares…</li>'; ul.hidden = false;
+// Station choices are independent for departure and arrival.
+$$('[data-station]').forEach(b => b.onclick = async () => {
+  const close = b.getAttribute('aria-pressed') === 'true';
+  cancelChoice();
+  if (close) return;
+  const token = choice, which = b.dataset.station;
+  const ul = $('.suggest[data-for="' + which + 'Q"]');
+  b.setAttribute('aria-pressed', true);
+  b.classList.add('picking');
+  const useCommune = which === 'from' && current?.geom && !pts.from;
+  const center = map.getCenter();
+  const ref = pts[which] || [center.lng, center.lat];
+  const bbox = useCommune ? padBbox([[current.bbox[1], current.bbox[0]], [current.bbox[3], current.bbox[2]]], 800) : padBbox([ref], 2500);
+  ul.innerHTML = '<li class="muted"><span class="spin"></span> Recherche des gares…</li>';
+  showChoices(ul);
   try {
     const list = await data.loadStations(bbox);
-    const c = ref || [(bbox[1] + bbox[3]) / 2, (bbox[0] + bbox[2]) / 2];
+    if (token !== choice) return;
+    const c = useCommune ? [(bbox[1] + bbox[3]) / 2, (bbox[0] + bbox[2]) / 2] : ref;
     const near = list.map(x => ({ ...x, d: distM(...c, x.lon, x.lat) })).sort((a, b) => a.d - b.d).slice(0, 12);
     ul.innerHTML = near.map((x, i) => `<li data-i="${i}"><span>${esc(x.name)} <small>${esc(x.kind)}</small></span><span class="r">${km(x.d)}</span></li>`).join('') || '<li class="muted">Aucune gare trouvée ici</li>';
-    ul.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => { const x = near[+li.dataset.i]; ul.hidden = true; setPoint('from', [x.lon, x.lat], 'Gare ' + x.name); map.setView([x.lat, x.lon], 15); });
-  } catch (e) { ul.innerHTML = `<li class="muted">${esc(e.message)}</li>`; }
-};
+    ul.querySelectorAll('li[data-i]').forEach(li => li.onclick = () => {
+      const x = near[+li.dataset.i];
+      setPoint(which, [x.lon, x.lat], /^gare /i.test(x.name) ? x.name : 'Gare ' + x.name);
+    });
+  } catch (e) { if (token === choice) ul.innerHTML = `<li class="muted">${esc(e.message)}</li>`; }
+});
 
 function padBbox(points, padM) {
   let s = 90, w = 180, n = -90, e = -180;
@@ -782,9 +861,26 @@ function padBbox(points, padM) {
   return [s - dLat, w - dLon, n + dLat, e + dLon];
 }
 
-let routes = [];
+let routes = [], routeVersion = 0;
+function clearRoute() {
+  routeVersion++;
+  routes = [];
+  routeLayer.clearLayers();
+  $('#routeOut').replaceChildren();
+  setHead('route', 'Itinéraire');
+  setLegend('route', '');
+}
+for (const id of ['loopKm', 'comKm', 'comEnd', 'charm', 'tol']) {
+  $('#' + id).addEventListener('input', clearRoute);
+}
 $('#go').onclick = async () => {
-  const out = $('#routeOut');
+  if (picking || $('[data-gps][aria-busy]')) {
+    toast('Termine la sélection du point avant de lancer le calcul.');
+    return;
+  }
+  cancelChoice();
+  clearRoute();
+  const version = routeVersion, out = $('#routeOut');
   if (!fog) { out.innerHTML = `<div class="empty"><b>Il manque tes traces.</b> Charge-les dans l'onglet Données.</div>`; return; }
   if (mode === 'com' && !current?.geom) { toast("Choisis d'abord une commune dans l'onglet Commune.", true); return; }
   if (!pts.from) { toast('Choisis un départ (adresse, GPS, gare ou carte).', true); return; }
@@ -806,8 +902,10 @@ $('#go').onclick = async () => {
   $('#busyBar').hidden = false;
   try {
     const say = m => { const p = $('#routeSay'); if (p) p.textContent = m; };
-    routes = await rpc('route', { mode: curMode, from: pts.from, to: pts.to, target, comBudget, toStation, geom: current?.geom || null, comName: current?.name || '', bbox, charm: $('#charm').checked, radius },
+    const result = await rpc('route', { mode: curMode, from: pts.from, to: pts.to, target, comBudget, toStation, geom: current?.geom || null, comName: current?.name || '', bbox, charm: $('#charm').checked, radius },
       (d, t) => say(typeof d === 'string' ? d : progTxt('Téléchargement des rues', d, t)));
+    if (version !== routeVersion) return;
+    routes = result;
     // route tab shows only routes; the commune view keeps its own layers
     const base = routes[0].len;
     out.innerHTML = routes.map((r, i) => `
@@ -815,6 +913,7 @@ $('#go').onclick = async () => {
         <div class="t"><span>${esc(r.label)}</span><span>+${km(r.fresh)} nouveaux</span></div>
         <div class="split" title="Part de rues nouvelles"><i style="width:${pct(r.fresh, r.len)}%"></i></div>
         <div class="kv"><span>${km(r.len)} · ~${Math.round(r.len / 1000 / 4.5 * 60)} min</span><span>${pct(r.fresh, r.len)} % de rues nouvelles${curMode === 'ab' && i ? ' · détour +' + pct(r.len - base, base) + ' %' : ''}</span></div>
+        ${curMode === 'loop' ? `<div class="kv"><span>${Math.abs(r.len - target) < 1 ? 'Distance cible atteinte' : Math.round(Math.abs(r.len - target)) + ' m de ' + (r.len > target ? 'plus' : 'moins')} · ${r.repeated < 1 ? 'aucun tronçon répété' : Math.round(r.repeated) + ' m en double'}</span></div>` : ''}
         ${r.note ? `<div class="kv"><span>${esc(r.note)}</span></div>` : ''}
         <div class="acts"><button class="btn small primary" data-kml="${i}">Tracé KML</button><button class="btn small" data-gpx="${i}">GPX</button><a class="btn small ghost" data-gm="${i}" target="_blank" rel="noopener noreferrer">Itinéraire Google</a></div>
       </div>`).join('') + `<details class="howto"><summary>Ouvrir le tracé dans une appli de carte</summary><p class="muted small" style="margin-top:8px">KML / GPX : le tracé exact. Sur Android, Google Maps ne sait pas ouvrir ces fichiers : installe Organic Maps (gratuit, sans compte) ou OsmAnd, puis choisis-le « Toujours » à l'ouverture. Sur ordinateur : Google My Maps ou Google Earth. « Itinéraire Google » lance la navigation, mais Google recalcule entre 8 points de passage : le tracé peut différer.</p></details>`;
@@ -822,9 +921,11 @@ $('#go').onclick = async () => {
     $$('[data-gpx]').forEach(b => b.onclick = () => saveGPX(routes[+b.dataset.gpx]));
     $$('[data-kml]').forEach(b => b.onclick = () => saveKML(routes[+b.dataset.kml]));
     $$('[data-gm]').forEach(a => (a.href = gmapsUrl(routes[+a.dataset.gm])));
-    selectRoute(routes.length > 1 ? 1 : 0);
-  } catch (e) { out.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
-  $('#go').disabled = false; $('#busyBar').hidden = true;
+    if (curTab === 'route' && phone() && sheetAt === 'full') setSheet('half');
+    selectRoute(curMode === 'ab' && routes.length > 1 ? 1 : 0);
+    if (curTab === 'route') out.scrollIntoView({ block: 'start' });
+  } catch (e) { if (version === routeVersion) out.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  finally { $('#go').disabled = false; $('#busyBar').hidden = true; }
 };
 // All variants on the map. The selected one is coloured piece by piece:
 // orange = streets you've never walked, blue = already done. Others: thin, tap their label to pick.
@@ -854,7 +955,7 @@ function selectRoute(i) {
   });
   setLegend('route', `<span><i class="sw new" style="border-top-width:5px"></i>nouveau</span><span><i class="sw done" style="border-top-width:5px"></i>déjà fait</span>${routes.length > 1 ? `<span><i class="sw" style="border-color:${css('--muted')};border-top-style:dotted"></i>autres variantes</span>` : ''}`);
   setHead('route', r.label, `${km(r.len)} · +${km(r.fresh)} nouveaux`);
-  fit(L.latLngBounds(routes.flatMap(x => x.coords.map(ll))));
+  if (curTab === 'route') fit(L.latLngBounds(routes.flatMap(x => x.coords.map(ll))));
   $$('#routeOut .card').forEach(c => c.classList.toggle('sel', +c.dataset.i === i));
 }
 // share sheet first (Android offers the installed map apps directly), plain download otherwise

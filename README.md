@@ -18,8 +18,8 @@ Fog of World mesure une surface dévoilée. Cette surface inclut les immeubles e
 - Une rue (toutes les voies du même nom) est **finie** quand au moins 90 % de sa longueur est faite.
 - Les chemins des parcs, les sentiers et les escaliers ont leur propre %.
 - **Itinéraires** :
-  - de A à B (direct, équilibré, aventure) ;
-  - boucle autour d'un point ;
+  - de A à B (direct, équilibré, aventure). Chaque point peut être choisi par adresse, GPS, gare ou sur la carte.
+  - jusqu’à trois boucles distinctes de 2 à 12 km. Le calcul privilégie les rues nouvelles, la proximité de la distance choisie et les parcours avec peu de tronçons répétés. Si une boucle est trouvée à ±5 %, seules les variantes dans cette marge sont proposées. Sinon, la marge passe à ±15 %.
   - **cocher une commune** : on part d'une gare ou de sa position, on ramasse le plus de rues nouvelles de la commune, puis on finit à une gare ou on revient au départ.
 - Option « charme » : petites rues, passages et escaliers privilégiés, grands axes évités.
 - Export GPX et Google Maps. Synchro Dropbox automatique.

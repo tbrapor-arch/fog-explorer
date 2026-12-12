@@ -151,8 +151,9 @@ const api = {
       if (b.dist > 300) throw new Error("Aucune rue piétonne près de l'arrivée.");
       routes = routesAB(g, a.node, b.node) || [];
     }
+    if (mode === 'loop' && !routes.length) throw new Error("Aucune boucle à moins de 15 % de la distance demandée. Essaie un autre départ ou une autre distance.");
     if (!routes.length) throw new Error("Pas d'itinéraire trouvé. Essaie une autre distance ou un autre départ.");
-    return routes.map(r => ({ label: r.label, note: r.note, len: r.len, fresh: r.fresh, coords: r.coords, isNew: r.isNew }));
+    return routes.map(r => ({ label: r.label, note: r.note, repeated: r.repeated, len: r.len, fresh: r.fresh, coords: r.coords, isNew: r.isNew }));
   },
 };
 
