@@ -29,7 +29,8 @@ async function tx(mode, fn) {
   });
 }
 export const idbGet = k => tx('readonly', s => s.get(k)).catch(() => undefined);
-export const idbSet = (k, v) => tx('readwrite', s => s.put(v, k)).catch(() => undefined);
+export const putRequired = (k, v) => tx('readwrite', s => s.put(v, k));
+export const idbSet = (k, v) => putRequired(k, v).catch(() => undefined);
 export const idbDel = k => tx('readwrite', s => s.delete(k)).catch(() => undefined);
 // several keys in one transaction (much faster than one transaction per key)
 export const idbGetMany = keys => tx('readonly', s => { const out = { result: new Array(keys.length) }; keys.forEach((k, i) => { s.get(k).onsuccess = e => (out.result[i] = e.target.result); }); return out; }).catch(() => keys.map(() => undefined));

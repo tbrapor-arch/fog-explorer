@@ -20,21 +20,54 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Tests avant publication
+        run: |
+          for f in js/*.js sw.js; do node --check "$f"; done
+          node --test tools/test_*.mjs
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium --only-shell
+          python -B tools/test_release.py
+          python -B tools/test_storage.py
+          python -B tools/test_route_menu.py
+          python -B tools/test_offline.py
       - name: Mois courant
         id: month
         run: echo "m=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
       - name: Données de rues du mois (cache)
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: streetdata
           key: streets-idf-${{ steps.month.outputs.m }}-${{ hashFiles('tools/build_streets.py') }}
-      - name: Construire les rues d'Île-de-France
+          restore-keys: |
+            streets-idf-
+      - name: Construire les rues ou conserver la dernière version validée
+        id: streets
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          pip install osmium
-          curl -fsSL -o idf.osm.pbf https://download.geofabrik.de/europe/france/ile-de-france-latest.osm.pbf
-          python tools/build_streets.py idf.osm.pbf streetdata
+          if curl --retry 2 --retry-all-errors --connect-timeout 15 --max-time 240 -fsSL -o idf.osm.pbf https://download.geofabrik.de/europe/france/ile-de-france-latest.osm.pbf; then
+            pip install osmium
+            python tools/build_streets.py idf.osm.pbf "$RUNNER_TEMP/new-streets"
+            python tools/map_release.py verify "$RUNNER_TEMP/new-streets"
+            rm -rf streetdata
+            mv "$RUNNER_TEMP/new-streets" streetdata
+            echo "fresh=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Geofabrik indisponible. Réutilisation des dernières rues vérifiées."
+            if ! python tools/map_release.py verify streetdata; then
+              rm -rf streetdata
+              python tools/map_release.py recover streetdata
+            fi
+          fi
+      - name: Garder uniquement les nouvelles rues dans le cache du mois
+        if: steps.streets.outputs.fresh == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: streetdata
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Limites des communes du mois (cache)
         id: ccache
         uses: actions/cache@v4
@@ -51,6 +84,7 @@ jobs:
           rsync -a --exclude '.git' --exclude '.github' --exclude 'tools' --exclude 'streetdata' --exclude 'communedata' --exclude 'idf.osm.pbf' --exclude '_site' ./ _site/
           mkdir -p _site/data && cp -r streetdata/* _site/data/
           if [ -f communedata/communes.meta.json ]; then python tools/build_communes.py publish communedata _site/data; fi
+          python tools/map_release.py verify _site/data
           sed -i "s/__BUILD__/${GITHUB_SHA::10}/" _site/sw.js
           du -sh _site/data
       - uses: actions/upload-pages-artifact@v3

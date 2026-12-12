@@ -2,7 +2,7 @@
 import gzip
 import re
 import json
-import shutil
+import os
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -67,7 +67,7 @@ if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(Path(__file__).resolve().parents[1]))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
+        browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         for width in (360, 390, 1280):
             check(browser.new_page(viewport=dict(width=width, height=800), service_workers="block"))
             print(f"OK ({width}px)")

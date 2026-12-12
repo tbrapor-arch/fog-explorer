@@ -1,6 +1,6 @@
 """Run with python tools/test_storage.py (Playwright and Chromium required)."""
 import io
-import shutil
+import os
 import threading
 import zipfile
 import zlib
@@ -77,7 +77,7 @@ if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(Path(__file__).resolve().parents[1]))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(executable_path=shutil.which("chromium"))
+        browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         for width in (390, 1280):
             check(browser.new_page(viewport=dict(width=width, height=850), service_workers="block"))
             print(f"OK ({width}px)")

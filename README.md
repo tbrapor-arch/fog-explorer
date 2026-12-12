@@ -49,3 +49,19 @@ Fog of World mesure une surface dévoilée. Cette surface inclut les immeubles e
 ## Format Fog of World
 
 Ce sont des tuiles zlib. La grille fait 512×512 tuiles de 128×128 blocs, et chaque bloc est un bitmap de 64×64 pixels, soit environ 6 m par pixel à Paris. Voir `js/fog.js`. Le format a été documenté par le projet [Fog Machine](https://github.com/CaviarChen/fog-machine).
+
+## Fiabilité et tests
+
+- Un snapshot ou une synchro Dropbox contenant une tuile reconnue mais illisible est refusé. La dernière sauvegarde reste disponible. Un fichier entièrement absent de la source ne peut pas être détecté sans inventaire de référence.
+- Dans Données, « Vérifier mes cartes hors ligne » relit les fichiers locaux. Le téléchargement ne remplace que les fichiers manquants, endommagés ou périmés. La vérification utilise les empreintes SHA-256 publiées, ou la décompression et le contrôle du contenu pour les anciens lots.
+- La publication exécute les tests avant de construire le site. Si le téléchargement Geofabrik échoue, elle réutilise les rues du cache ou les fichiers déjà en ligne, en conservant leur date. Si aucune copie valide n’est disponible, le site existant reste en place.
+- Tests locaux avec Node 24 et Python équipé de Playwright et Chromium. La variable facultative `CHROMIUM_PATH` permet de choisir un exécutable local.
+
+```sh
+node --test tools/test_*.mjs
+python -B tools/test_release.py
+python -B tools/test_storage.py
+python -B tools/test_route_menu.py
+python -B tools/test_offline.py
+node tools/bench_history.mjs
+```

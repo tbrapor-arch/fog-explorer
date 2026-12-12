@@ -23,19 +23,20 @@ function hull(pts) { // pts: [[x,y]] sorted unique; Andrew's monotone chain
 const POP = new Uint8Array(256).map((_, v) => { let c = 0; for (; v; v &= v - 1) c++; return c; });
 export function components(fog, gap = 2) {
   // 1. list explored pixels, block by block; rowAt[bi * 64 + y] = index of the first pixel of that row
-  const xs = [], ys = [], bIdx = new Map(), bmps = [], rowAt = new Int32Array(fog.blocks.size * 64);
+  const n = fog.countPixels(), xs = new Int32Array(n), ys = new Int32Array(n);
+  let cursor = 0;
+  const bIdx = new Map(), bmps = [], rowAt = new Int32Array(fog.blocks.size * 64);
   for (const [key, b] of fog.blocks) {
     const bx = Math.floor(key / 65536) * 64, by = (key % 65536) * 64, bi = bmps.length;
     bIdx.set(key, bi); bmps.push(b);
     for (let y = 0; y < 64; y++) {
-      rowAt[bi * 64 + y] = xs.length;
+      rowAt[bi * 64 + y] = cursor;
       for (let xb = 0; xb < 8; xb++) {
         const v = b[y * 8 + xb]; if (!v) continue;
-        for (let bit = 0; bit < 8; bit++) if (v & (0x80 >> bit)) { xs.push(bx + xb * 8 + bit); ys.push(by + y); }
+        for (let bit = 0; bit < 8; bit++) if (v & (0x80 >> bit)) { xs[cursor] = bx + xb * 8 + bit; ys[cursor++] = by + y; }
       }
     }
   }
-  const n = xs.length;
   // index of pixel (x, y), or -1: block lookup (cached) + bits counted before it in its row
   let lastK = -1, lastB = -1;
   const at = (x, y) => {
@@ -61,9 +62,9 @@ export function components(fog, gap = 2) {
     }
   }
   // 3. sizes
-  const root = new Int32Array(n), size = new Map();
+  const root = parent, size = new Map();
   for (let i = 0; i < n; i++) { const r = root[i] = find(i); size.set(r, (size.get(r) || 0) + 1); }
-  return { n, gap, xs: Int32Array.from(xs), ys: Int32Array.from(ys), root, size };
+  return { n, gap, xs, ys, root, size };
 }
 
 // the pixels of the given pieces grouped together (counting sort): piece s = order[start[s] … start[s + 1] − 1]
@@ -93,7 +94,19 @@ export function largestNetworks(fog, { gap = 2, top = 5, cand = 30, comps = comp
   // 4. for each big piece: farthest pair (hull of its pixels); then its pixels to draw it, for the top ones only
   const out = roots.map(([, count], s) => {
     const idx = order.subarray(start[s], start[s + 1]), pts = [];
-    for (const i of idx) pts.push([xs[i], ys[i]]);
+    // Only the two extremes of a row can be vertices of the convex hull.
+    // Avoid allocating and sorting a pair of numbers for every explored pixel.
+    const rows = new Map();
+    for (const i of idx) {
+      const x = xs[i], y = ys[i], ends = rows.get(y);
+      if (!ends) rows.set(y, [x, x]);
+      else if (x < ends[0]) ends[0] = x;
+      else if (x > ends[1]) ends[1] = x;
+    }
+    for (const [y, [left, right]] of rows) {
+      pts.push([left, y]);
+      if (right !== left) pts.push([right, y]);
+    }
     const h = pts.length > 1 ? hull(pts) : pts; // a lone pixel has no hull
     let best = 0, pa = h[0], pb = h[0];
     for (let i = 0; i < h.length; i++) for (let j = i + 1; j < h.length; j++) {

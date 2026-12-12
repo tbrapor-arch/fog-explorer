@@ -3,7 +3,7 @@
 // next to the app, then SAVED ON THE PHONE (IndexedDB) the first time it is needed. After that,
 // looking at a commune, searching one or finding "the commune where I am" needs no network at all.
 // Shared by the page and by the worker that does the heavy computing.
-import { idbGet, idbSet, idbGetMany, idbEach, ls } from './store.js';
+import { idbGet, idbSet, idbGetMany, idbEach } from './store.js';
 import { fetchWays, fetchStations, cellsFor, gunzipJSON, decodeTile, tilesFor, geomBbox, inGeometry } from './streets.js';
 
 let BASE = typeof document !== 'undefined' ? document.baseURI : self.location.href;
@@ -20,9 +20,9 @@ async function refreshManifest() {
   const r = await fetch(url('data/manifest.json'), { cache: 'no-cache' });
   const m = r.ok ? await r.json() : null;
   if (m) {
-    const changed = manifest && manifest.date !== m.date;
+    const changed = manifest && (manifest.date !== m.date || manifest.communes?.date !== m.communes?.date || !!manifest.sha256 !== !!m.sha256);
     manifest = m; idbSet('manifest', m);
-    if (changed) { tileMem.clear(); stationsAll = null; onNewData(m); }
+    if (changed) { tileMem.clear(); stationsAll = communesP = null; onNewData(m); }
   }
   return m;
 }
@@ -74,7 +74,7 @@ async function tileData(key, m, have) {
 export async function getWays(bbox, onProg = () => {}) {
   const m = await getManifest();
   if (!m) return getWaysOverpass(bbox, onProg);
-  const keys = tilesFor(bbox, m.tileLat, m.tileLon).filter(k => m.tiles[k]);
+  const keys = regionalTiles(bbox, m);
   const need = keys.filter(k => !tileMem.has(k));
   const have = new Map((await idbGetMany(need.map(k => 'tile:' + k))).map((v, i) => [need[i], v ?? null]));
   let d = 0; onProg(0, keys.length);
@@ -83,14 +83,7 @@ export async function getWays(bbox, onProg = () => {}) {
   for (const t of tiles) for (const w of decodeTile(t, bbox)) if (!seen.has(w.id)) { seen.add(w.id); all.push(w); }
   return all;
 }
-// make sure the streets of an area are on the phone, without decoding them
-export async function prefetch(bbox, onProg = () => {}) {
-  const m = await getManifest();
-  if (!m) { await getWaysOverpass(bbox, onProg); return; }
-  const keys = tilesFor(bbox, m.tileLat, m.tileLon).filter(k => m.tiles[k]);
-  let d = 0;
-  for (const k of keys) { await saved('tile:' + k, 'data/t/' + k + '.json.gz', m.date); onProg(++d, keys.length); }
-}
+export const regionalTiles = (bbox, m) => tilesFor(bbox, m.tileLat, m.tileLon).filter(k => m.tiles[k]);
 
 // fallback when the published data is not there: live Overpass, by cells, 2 at a time
 const CELL_DAYS = 30, cellMem = new Map();
@@ -194,17 +187,4 @@ export async function searchCommunes(q, max = 8) {
     if (rank >= 0) out.push({ f, rank });
   }
   return out.sort((a, b) => a.rank - b.rank || b.f.pop - a.f.pop || a.f.nom.localeCompare(b.f.nom, 'fr', { numeric: true })).slice(0, max).map(x => x.f);
-}
-
-// ---- one-time download of the whole region ----
-export async function downloadAll(onProg) {
-  const m = await getManifest();
-  if (!m) throw new Error("Les données de toute l'Île-de-France ne sont pas encore publiées.");
-  try { await navigator.storage?.persist?.(); } catch (e) {}
-  const all = Object.keys(m.tiles), keys = [...all]; let done = 0, bytes = 0;
-  const work = async () => { while (keys.length) { const k = keys.shift(); await saved('tile:' + k, 'data/t/' + k + '.json.gz', m.date); bytes += m.tiles[k]; onProg(++done, all.length, bytes, m.bytes); } };
-  await Promise.all([work(), work(), work(), work()]);
-  await saved('stations', 'data/stations.json.gz', m.date);
-  if (m.communes) await saved('communes', 'data/communes.json.gz', m.communes.date);
-  ls.set('allDownloaded', m.date);
 }

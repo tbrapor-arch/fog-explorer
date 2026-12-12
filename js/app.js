@@ -1,3 +1,8 @@
+import { paintFog } from './paintFog.js';
+import { initOffline } from './offline.js';
+import { initWorker } from './initWorker.js';
+import { initLocation } from './initLocation.js';
+import { initSheet } from './initSheet.js';
 import { FogMap, fogFromSnapshot } from './fog.js';
 import { inGeometry, distM, km } from './streets.js';
 import { toGPX, toKML } from './route.js';
@@ -16,19 +21,7 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 let fog = null, fogMeta = null;
 let radius = +(ls.get('tol') || 2);
 
-// ---------------- worker: all the heavy computing happens there, the map stays fluid ----------------
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-let rid = 0; const pending = new Map();
-worker.onmessage = e => {
-  const { id, ok, err, prog } = e.data, p = pending.get(id);
-  if (!p) return;
-  if (prog) { p.onProg?.(...prog); return; }
-  pending.delete(id);
-  if (err !== undefined) p.rej(new Error(err)); else p.res(ok);
-};
-worker.onerror = () => { for (const p of pending.values()) p.rej(new Error("Le calcul n'a pas pu démarrer. Recharge la page.")); pending.clear(); };
-const rpc = (fn, arg, onProg) => new Promise((res, rej) => { const id = ++rid; pending.set(id, { res, rej, onProg }); worker.postMessage({ id, fn, arg }); });
-rpc('init', { base: document.baseURI });
+const { rpc } = initWorker();
 
 // ---------------- map ----------------
 const map = L.map('map', { zoomControl: false, preferCanvas: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView([48.8566, 2.3522], 12);
@@ -56,58 +49,8 @@ function setBase() {
 }
 setBase();
 
-// Explored pixels drawn from the decoded bitmaps, in this browser.
-// "brume": a veil over everything, cleared where you've walked (like Fog of World);
-// "traits": your traces drawn as coloured lines.
-// Pixels are painted by horizontal runs, and when zoomed out several rows are merged into one,
-// so a tile costs a few hundred rectangles instead of tens of thousands.
-// thin: true size × thin (at least ~1 screen px), without the thickening that keeps trails readable.
 let fogStyle = ls.get('fogStyle2') || 'traits';
-function paintFog(c, src, color, thin = 0) {
-  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
-  if (!src) return cv;
-  const ctx = cv.getContext('2d');
-  const scale = Math.pow(2, c.z - 14);              // screen px per fog px
-  const brume = !color && fogStyle === 'brume';
-  const dot = thin ? Math.max(scale * thin, thin < 1 ? .8 : 1) : brume ? Math.max(scale * 1.6, 3.5) : Math.max(scale * 1.2, 2.6); // keep thin trails readable when zoomed out
-  const off = (dot - scale) / 2, rs = scale >= 1 ? 1 : Math.min(64, Math.floor(1 / scale)), bw = 64 * scale;
-  const fx0 = c.x * 256 / scale, fy0 = c.y * 256 / scale, fsz = 256 / scale, m = Math.ceil(dot / scale);
-  const bx0 = Math.floor((fx0 - m) / 64), by0 = Math.floor((fy0 - m) / 64), bx1 = Math.floor((fx0 + fsz + m) / 64), by1 = Math.floor((fy0 + fsz + m) / 64);
-  if (brume) {
-    ctx.fillStyle = 'rgba(70, 84, 104, 0.30)'; ctx.fillRect(0, 0, 256, 256);
-    ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000';
-  } else ctx.fillStyle = color || '#2b7fd4';
-  const h = (rs - 1) * scale + dot;
-  const draw = (key, b) => {
-    const ox = (Math.floor(key / 65536) * 64 - fx0) * scale - off, oy = ((key % 65536) * 64 - fy0) * scale - off;
-    if (ox > 256 || oy > 256 || ox + bw + dot < 0 || oy + bw + dot < 0) return;
-    for (let y = 0; y < 64; y += rs) {
-      const sy = oy + y * scale;
-      if (sy > 256 || sy + h < 0) continue;
-      let start = -1;
-      for (let xb = 0; xb < 8; xb++) {
-        let v = b[y * 8 + xb];
-        for (let i = 1; i < rs; i++) v |= b[(y + i) * 8 + xb];
-        if (v === 255) { if (start < 0) start = xb * 8; continue; }
-        if (!v) { if (start >= 0) { ctx.fillRect(ox + start * scale, sy, (xb * 8 - start - 1) * scale + dot, h); start = -1; } continue; }
-        for (let bit = 0; bit < 8; bit++) {
-          const x = xb * 8 + bit;
-          if (v & (0x80 >> bit)) { if (start < 0) start = x; }
-          else if (start >= 0) { ctx.fillRect(ox + start * scale, sy, (x - start - 1) * scale + dot, h); start = -1; }
-        }
-      }
-      if (start >= 0) ctx.fillRect(ox + start * scale, sy, (63 - start) * scale + dot, h);
-    }
-  };
-  const n = (bx1 - bx0 + 1) * (by1 - by0 + 1);
-  if (n <= src.size) {
-    for (let bx = bx0; bx <= bx1; bx++) for (let by = by0; by <= by1; by++) { const k = bx * 65536 + by, b = src.blocks.get(k); if (b) draw(k, b); }
-  } else {
-    for (const [k, b] of src.blocks) { const bx = Math.floor(k / 65536), by = k % 65536; if (bx >= bx0 && bx <= bx1 && by >= by0 && by <= by1) draw(k, b); }
-  }
-  return cv;
-}
-const FogLayer = L.GridLayer.extend({ createTile(c) { return paintFog(c, fog); } });
+const FogLayer = L.GridLayer.extend({ createTile(c) { return paintFog(c, fog, null, 0, fogStyle); } });
 const fogLayer = new FogLayer({ maxZoom: 19, zIndex: 300, opacity: fogStyle === 'brume' ? 1 : 0.7 }).addTo(map);
 const streetsLayer = L.layerGroup().addTo(map);
 const outlineLayer = L.layerGroup().addTo(map);
@@ -115,55 +58,8 @@ const routeLayer = L.layerGroup().addTo(map);
 const markerLayer = L.layerGroup().addTo(map);
 const hlLayer = L.layerGroup().addTo(map);
 
-// ---------------- sheet: three heights on a phone, dragged by its head ----------------
-const sheetEl = $('#sheet'), headEl = $('#head');
-const navH = () => $('.nav').offsetHeight;
-const SNAP = {
-  peek: () => headEl.offsetHeight + 1,
-  half: () => Math.round(innerHeight * 0.44),
-  full: () => Math.max(Math.round(innerHeight * 0.5), innerHeight - navH() - 70),
-};
-let sheetAt = 'half';
-function setSheet(at) { sheetAt = at; sheetEl.style.setProperty('--sheet-h', SNAP[at]() + 'px'); }
-const sheetPeek = () => { if (phone()) setSheet('peek'); };
-const sheetOpen = () => { if (sheetAt === 'peek') setSheet('half'); };
-{
-  let d = null;
-  headEl.addEventListener('pointerdown', e => {
-    if (!phone()) return;
-    d = { y: e.clientY, h: sheetEl.offsetHeight, t: performance.now(), moved: false, last: e.clientY, lastT: performance.now(), v: 0 };
-    headEl.setPointerCapture(e.pointerId); sheetEl.classList.add('drag');
-  });
-  headEl.addEventListener('pointermove', e => {
-    if (!d) return;
-    const dy = e.clientY - d.y, now = performance.now();
-    if (Math.abs(dy) > 5) d.moved = true;
-    if (now > d.lastT) d.v = (e.clientY - d.last) / (now - d.lastT);
-    d.last = e.clientY; d.lastT = now;
-    sheetEl.style.setProperty('--sheet-h', Math.max(SNAP.peek(), Math.min(SNAP.full(), d.h - dy)) + 'px');
-  });
-  const end = () => {
-    if (!d) return;
-    sheetEl.classList.remove('drag');
-    const order = ['peek', 'half', 'full'], i = order.indexOf(sheetAt);
-    if (!d.moved) setSheet(sheetAt === 'peek' ? 'half' : sheetAt === 'half' ? 'peek' : 'half');
-    else if (Math.abs(d.v) > 0.45) setSheet(order[Math.max(0, Math.min(2, i + (d.v < 0 ? 1 : -1)))]);
-    else { const h = sheetEl.offsetHeight; setSheet(order.reduce((a, b) => Math.abs(SNAP[b]() - h) < Math.abs(SNAP[a]() - h) ? b : a)); }
-    d = null;
-  };
-  headEl.addEventListener('pointerup', end); headEl.addEventListener('pointercancel', end);
-  headEl.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSheet(sheetAt === 'peek' ? 'half' : 'peek'); } });
-  addEventListener('resize', () => setSheet(sheetAt));
-  setSheet('half');
-}
-
-// fit bounds in the part of the map not covered by the panel
-function fit(bounds, maxZoom = 18) {
-  if (!bounds.isValid()) return;
-  const opts = phone() ? { paddingTopLeft: [20, 100], paddingBottomRight: [20, Math.min(SNAP[sheetAt](), SNAP.half()) + navH() + 16] }
-    : { paddingTopLeft: [410, 30], paddingBottomRight: [30, 30] };
-  map.fitBounds(bounds, { ...opts, maxZoom });
-}
+const sheet = initSheet({ map, $, phone });
+const { setSheet, sheetPeek, sheetOpen, fit } = sheet;
 
 // ---------------- ui helpers ----------------
 function chip(text, state = '') { $('#chipText').textContent = text; $('#chip').className = 'chip ' + state; $('#busyBar').hidden = state !== 'busy'; }
@@ -231,7 +127,7 @@ function selectTab(t) {
   if (t === 'idf' && fog && !conquestOn) showConquest();
 }
 const showTab = t => { selectTab(t); sheetOpen(); };
-$$('.nav button').forEach(b => b.onclick = () => { if (curTab === b.dataset.tab && phone()) setSheet(sheetAt === 'peek' ? 'half' : 'peek'); else showTab(b.dataset.tab); });
+$$('.nav button').forEach(b => b.onclick = () => { if (curTab === b.dataset.tab && phone()) setSheet(sheet.at === 'peek' ? 'half' : 'peek'); else showTab(b.dataset.tab); });
 
 // ---------------- levels ----------------
 // By % of street length walked. "Finie" stops at 90 %: a few streets are always unreachable or badly mapped.
@@ -628,54 +524,7 @@ $('#viewHere').onclick = () => {
   analyze({ name: 'la zone affichée', geom: null, bbox }, false); drawRecents();
 };
 
-// ---------------- my position (stays in this device) ----------------
-let watchId = null, me = null, meMarker = null, meAcc = null, follow = false;
-function showMe(p) {
-  me = { ll: [p.coords.longitude, p.coords.latitude], acc: p.coords.accuracy, t: Date.now() };
-  const at = [me.ll[1], me.ll[0]];
-  if (!meMarker) {
-    map.createPane('me').style.zIndex = 640;
-    meAcc = L.circle(at, { pane: 'me', radius: me.acc, color: css('--done'), weight: 1, opacity: .5, fillOpacity: .12, interactive: false }).addTo(map);
-    meMarker = L.marker(at, { pane: 'me', interactive: false, icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(map);
-  } else { meMarker.setLatLng(at); meAcc.setLatLng(at).setRadius(me.acc); }
-  if (follow) { follow = false; map.setView(at, Math.max(map.getZoom(), 16)); }
-  $('#locBtn').classList.remove('wait');
-}
-function stopWatch() {
-  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
-  watchId = null; me = null; meMarker?.remove(); meAcc?.remove(); meMarker = meAcc = null;
-  $('#locBtn').setAttribute('aria-pressed', false); $('#locBtn').classList.remove('wait');
-}
-function startWatch() {
-  if (!navigator.geolocation) { toast('Géolocalisation non disponible.', true); return; }
-  follow = true; $('#locBtn').setAttribute('aria-pressed', true); $('#locBtn').classList.add('wait');
-  watchId = navigator.geolocation.watchPosition(showMe, () => { stopWatch(); toast('Position refusée ou indisponible.', true); }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
-}
-$('#locBtn').onclick = () => {
-  if (watchId === null) { startWatch(); return; }
-  if (me && map.distance(map.getCenter(), [me.ll[1], me.ll[0]]) > 60) map.setView([me.ll[1], me.ll[0]], Math.max(map.getZoom(), 16));
-  else stopWatch();
-};
-// no GPS while the app is in the background
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = -1; }
-  else if (!document.hidden && watchId === -1) watchId = navigator.geolocation.watchPosition(showMe, () => stopWatch(), { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
-});
-function locate(cb, active = () => true, onFailure) {
-  if (me && Date.now() - me.t < 15000) { cb(me.ll); return; }
-  const fail = () => {
-    if (!active()) return;
-    if (onFailure) onFailure(); else fogStatus();
-    toast('GPS indisponible. Vérifie la permission ou choisis un point sur la carte.', true);
-  };
-  if (!navigator.geolocation) return fail();
-  if (!onFailure) chip('Localisation…', 'busy');
-  navigator.geolocation.getCurrentPosition(p => {
-    if (!active()) return;
-    if (!onFailure) fogStatus();
-    cb([p.coords.longitude, p.coords.latitude]);
-  }, fail, { enableHighAccuracy: true, timeout: 15000 });
-}
+const { locate, stopWatch } = initLocation({ map, $, css, toast, chip, fogStatus });
 
 // ---------------- addresses ----------------
 async function geocode(q) {
@@ -921,7 +770,7 @@ $('#go').onclick = async () => {
     $$('[data-gpx]').forEach(b => b.onclick = () => saveGPX(routes[+b.dataset.gpx]));
     $$('[data-kml]').forEach(b => b.onclick = () => saveKML(routes[+b.dataset.kml]));
     $$('[data-gm]').forEach(a => (a.href = gmapsUrl(routes[+a.dataset.gm])));
-    if (curTab === 'route' && phone() && sheetAt === 'full') setSheet('half');
+    if (curTab === 'route' && phone() && sheet.at === 'full') setSheet('half');
     selectRoute(curMode === 'ab' && routes.length > 1 ? 1 : 0);
     if (curTab === 'route') out.scrollIntoView({ block: 'start' });
   } catch (e) { if (version === routeVersion) out.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
@@ -1034,32 +883,7 @@ $('#fogSel').onchange = e => { fogStyle = e.target.value; ls.set('fogStyle2', fo
 $('#baseSel').value = BASES[ls.get('base')] ? ls.get('base') : 'epure';
 $('#baseSel').onchange = e => { ls.set('base', e.target.value); setBase(); };
 
-// ---- maps kept on the phone ----
-async function dataUi() {
-  const m = await data.getManifest(), el = $('#dataInfo'), btn = $('#dlAll');
-  if (!m) { el.textContent = "Rues téléchargées à la demande depuis OpenStreetMap (les cartes de toute l'Île-de-France ne sont pas encore publiées)."; btn.hidden = true; return; }
-  const got = ls.get('allDownloaded'), all = got === m.date, mb = (m.bytes / 1e6).toFixed(0);
-  el.textContent = `Rues, gares${m.communes ? ' et limites des communes' : ''} du ${new Date(m.date).toLocaleDateString('fr-FR')} · ${m.ways.toLocaleString('fr-FR')} voies · ${mb} Mo pour toute l'Île-de-France. `
-    + (all ? 'Tout est sur ce téléphone : l\'appli marche sans réseau (sauf le fond de carte).' : got ? 'Une version plus récente est disponible.' : 'Chaque zone regardée est gardée sur ce téléphone.');
-  btn.hidden = all; btn.textContent = got ? `Mettre à jour les cartes (${mb} Mo)` : `Tout garder sur ce téléphone (${mb} Mo, une seule fois)`;
-}
-$('#dlAll').onclick = async () => {
-  const btn = $('#dlAll'); btn.disabled = true;
-  try { await data.downloadAll((d, t, b, tb) => (btn.textContent = `Téléchargement… ${Math.round(100 * b / tb)} % (${(b / 1e6).toFixed(0)}/${(tb / 1e6).toFixed(0)} Mo)`)); toast("Toute l'Île-de-France est sur ton téléphone."); }
-  catch (e) { toast(e.message, true); }
-  btn.disabled = false; dataUi();
-};
-data.onDataUpdate(() => dataUi());
-dataUi();
-$('#prefetch').onclick = () => locate(async ll => {
-  const btn = $('#prefetch'), bbox = padBbox([ll], 5000);
-  btn.disabled = true;
-  try {
-    await data.prefetch(bbox, (d, t) => (btn.textContent = `Téléchargement… ${d}/${t} zones`));
-    btn.textContent = 'Rues à 5 km autour de toi gardées';
-  } catch (e) { btn.textContent = 'Réessayer'; toast(e.message, true); }
-  btn.disabled = false;
-});
+initOffline({ data, $, toast, locate, padBbox });
 $('#tol').value = radius; $('#tolV').textContent = Math.round(radius * 6);
 $('#tol').oninput = e => { $('#tolV').textContent = Math.round(e.target.value * 6); };
 $('#tol').onchange = e => {

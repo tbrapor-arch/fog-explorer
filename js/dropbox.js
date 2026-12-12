@@ -131,24 +131,29 @@ export async function sync(cache = {}, onProgress = () => {}) {
   const dirs = [...byDir.entries()].slice(0, 10).map(([d, e]) => `${d} (${e.n} : ${e.ex.join(', ')})`);
   if (tiles.length) {
     // nothing changed since last time: skip downloading and decoding
-    if (cache.__kind === 'sync' && tiles.length === Object.keys(cache).filter(k => !k.startsWith('__')).length && tiles.every(f => cache[f.path_lower]?.hash === f.content_hash))
+    if (cache.__checked && cache.__kind === 'sync' && tiles.length === Object.keys(cache).filter(k => !k.startsWith('__')).length && tiles.every(f => cache[f.path_lower]?.hash === f.content_hash))
       return { unchanged: true, cache, kind: 'sync', date: latest(tiles), folder: folder(), dirs };
-    const fog = new FogMap(), next = { __kind: 'sync' };
+    const fog = new FogMap(), next = { __kind: 'sync', __checked: true };
     let i = 0;
     for (const f of tiles) {
       onProgress(`Synchro : ${++i}/${tiles.length} tuiles`);
-      let c = cache[f.path_lower];
+      let c = cache.__checked && cache[f.path_lower];
       if (!c || c.hash !== f.content_hash) c = { hash: f.content_hash, raw: await download(f.path_lower) };
       next[f.path_lower] = c;
-      try { fog.addTile(tileIdFromName(f.name), await inflate(c.raw)); } catch (e) {}
+      try {
+        if (fog.addTile(tileIdFromName(f.name), await inflate(c.raw)) < 0) throw new Error();
+      } catch {
+        throw new Error(`Synchro interrompue. Tuile illisible (${i}/${tiles.length}). Tes traces précédentes sont conservées.`);
+      }
     }
-    if (fog.size) return { fog, cache: next, kind: 'sync', source: `synchro auto (${tiles.length} tuiles)`, date: latest(tiles), folder: folder(), nFiles: files.length, dirs };
+    if (!fog.countPixels()) throw new Error('Synchro vide. Tes traces précédentes sont conservées.');
+    return { fog, cache: next, kind: 'sync', source: `synchro auto (${tiles.length} tuiles)`, date: latest(tiles), folder: folder(), nFiles: files.length, dirs };
   }
   const snaps = files.filter(f => /\.fwss$/i.test(f.name)).sort((a, b) => b.server_modified.localeCompare(a.server_modified));
   if (!snaps.length) throw new Error(`Rien trouvé dans « ${folder()} » : ni dossier Sync, ni snapshot .fwss. Active la synchro Dropbox dans Fog of World, ou envoie un snapshot sur Dropbox.`);
-  if (cache.__kind === 'snapshot' && cache.__rev === snaps[0].rev) return { unchanged: true, cache, kind: 'snapshot', date: snaps[0].server_modified, folder: folder(), dirs };
+  if (cache.__checked && cache.__kind === 'snapshot' && cache.__rev === snaps[0].rev) return { unchanged: true, cache, kind: 'snapshot', date: snaps[0].server_modified, folder: folder(), dirs };
   onProgress('Téléchargement du snapshot ' + snaps[0].name);
   const fog = await fogFromSnapshot((await download(snaps[0].path_lower)).buffer);
-  return { fog, cache: { __kind: 'snapshot', __rev: snaps[0].rev }, kind: 'snapshot', source: 'snapshot ' + snaps[0].name, date: snaps[0].server_modified, folder: folder(), nFiles: files.length, dirs };
+  return { fog, cache: { __kind: 'snapshot', __checked: true, __rev: snaps[0].rev }, kind: 'snapshot', source: 'snapshot ' + snaps[0].name, date: snaps[0].server_modified, folder: folder(), nFiles: files.length, dirs };
 }
 const latest = fs => fs.map(f => f.server_modified).sort().pop();

@@ -112,7 +112,7 @@ export function lonLatToPx(lon, lat) {
 export async function fogFromSnapshot(arrayBuffer, JSZipLib = globalThis.JSZip) {
   const zip = await JSZipLib.loadAsync(arrayBuffer);
   const fog = new FogMap();
-  let files = 0;
+  let files = 0, failed = 0;
   for (const path of Object.keys(zip.files)) {
     const m = path.match(/^Model\/\*\/([^/]+)$/);
     if (!m) continue;
@@ -120,9 +120,10 @@ export async function fogFromSnapshot(arrayBuffer, JSZipLib = globalThis.JSZip) 
     if (id === null) continue;
     try {
       const raw = await inflate(await zip.files[path].async('uint8array'));
-      if (fog.addTile(id, raw) >= 0) files++;
-    } catch (e) { /* skip unreadable file */ }
+      if (fog.addTile(id, raw) >= 0) files++; else failed++;
+    } catch { failed++; }
   }
-  if (!files) throw new Error("Aucune donnée Fog of World trouvée dans ce fichier. Vérifie que c'est bien un snapshot .fwss.");
+  if (failed) throw new Error(`Import interrompu. Tuiles illisibles : ${failed} sur ${files + failed}. Tes traces précédentes sont conservées.`);
+  if (!files || !fog.countPixels()) throw new Error("Aucune donnée Fog of World trouvée dans ce fichier. Vérifie que c'est bien un snapshot .fwss.");
   return fog;
 }
