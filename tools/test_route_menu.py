@@ -12,6 +12,14 @@ from playwright.sync_api import sync_playwright, expect
 from test_storage import snapshot
 
 
+def wait_panel(page):
+    # The next button can move between pointerdown and pointerup as the sheet resizes.
+    page.locator("#sheet").evaluate("""async sheet => {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        await Promise.allSettled(sheet.getAnimations().map(a => a.finished));
+    }""")
+
+
 def check(page):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -34,22 +42,29 @@ def check(page):
     start = page.locator("#fromQ")
     page.locator('[data-pick="from"]').click()
     page.locator('[data-tab="commune"]').click()
+    wait_panel(page)
     page.mouse.click(page.viewport_size["width"] // 2, 175)
     expect(start).to_have_value("")
     page.locator('[data-tab="route"]').click()
     page.locator('[data-gps="from"]').click()
     page.locator('[data-station="from"]').click()
-    page.locator('[data-for="fromQ"] li[data-i="0"]').click()
+    wait_panel(page)
+    page.locator('[data-for="fromQ"] li').filter(has_text="Châtelet").click()
     page.evaluate("window.answer()")
     expect(start).to_have_value("Gare Châtelet")
+    wait_panel(page)
     page.locator('[data-station="to"]').click()
-    page.locator('[data-for="toQ"] li[data-i="1"]').click()
+    expect(page.locator('[data-station="to"]')).to_have_attribute("aria-pressed", "true")
+    wait_panel(page)
+    page.locator('[data-for="toQ"] li').filter(has_text="Gare de Lyon").click()
     expect(page.locator("#toQ")).to_have_value("Gare de Lyon")
+    wait_panel(page)
     page.locator('[data-pick="to"]').click()
     page.keyboard.press("Escape")
     expect(page.locator('[data-pick="to"]')).to_have_attribute("aria-pressed", "false")
     page.locator("#modeLoop").click()
     page.locator('[data-pick="from"]').click()
+    wait_panel(page)
     page.mouse.click(page.viewport_size["width"] // 2, 198)
     expect(start).to_have_value(re.compile(r"48\.\d+, 2\.\d+"))
     page.locator('[data-gps="from"]').click()
