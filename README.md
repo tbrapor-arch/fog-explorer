@@ -65,3 +65,9 @@ python -B tools/test_route_menu.py
 python -B tools/test_offline.py
 node tools/bench_history.mjs
 ```
+
+## Mesures de performance
+
+- `node tools/bench_history.mjs` mesure les réseaux et les aires entourées sur 1 612 800 pixels simulés.
+- `node tools/bench_communes.mjs /chemin/vers/communes.json.gz` utilise le [fichier public des communes](https://tbrapor-arch.github.io/fog-explorer/data/communes.json.gz) en local. La première mesure inclut le décodage et la création des index. Les trois suivantes recalculent les compteurs avec les limites déjà chargées.
+- Le repérage conserve les positions paires sur les deux axes. Les tests de limites utilisent les coordonnées originales, y compris pour les trous dans les polygones. La vérification complète des cartes téléchargées démarre à la première ouverture de Données.

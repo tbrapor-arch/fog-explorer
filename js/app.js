@@ -16,7 +16,6 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const phone = () => matchMedia('(max-width: 819px)').matches;
-const tick = () => new Promise(r => setTimeout(r, 0));
 
 let fog = null, fogMeta = null;
 let radius = +(ls.get('tol') || 2);
@@ -88,7 +87,9 @@ async function setFog(f, meta, cache) {
   catch { throw new Error("Impossible d’enregistrer les traces. Vérifie l’espace disponible sur cet appareil."); }
   clearRoute();
   fog = f; fogMeta = meta; touched = touchedP = null; netRes = null; areaRes = null;
-  await rpc('setFog', ser);
+  // Only this fresh serialization can be detached. On startup the displayed
+  // FogMap shares its bytes with IndexedDB's returned object and needs them.
+  await rpc('setFog', ser, null, [ser.keys.buffer, ser.data.buffer]);
   fogLayer.redraw(); fogStatus();
   if (current) analyze(current, false);
   if (conquestOn) showConquest();
@@ -117,6 +118,7 @@ function tabLayers() {
   setLegend(curTab);
   $('#idfBtn').setAttribute('aria-pressed', curTab === 'idf' && conquestOn);
 }
+let offlineReady = false;
 function selectTab(t) {
   if (curTab === 'route' && t !== curTab) cancelChoice();
   curTab = t;
@@ -124,6 +126,12 @@ function selectTab(t) {
   $$('.pane').forEach(p => (p.hidden = p.dataset.pane !== t));
   setHead(t, ...heads[t]);
   tabLayers();
+  // Checking the whole region reads hundreds of local files. Defer that
+  // pass until the user actually opens the data panel.
+  if (t === 'data' && !offlineReady) {
+    initOffline({ data, $, toast, locate, padBbox });
+    offlineReady = true;
+  }
   if (t === 'idf' && fog && !conquestOn) showConquest();
 }
 const showTab = t => { selectTab(t); sheetOpen(); };
@@ -143,7 +151,17 @@ function persistStats() {
   if (!wiping) return idbSet('pcts', { radius, values: pcts });
 }
 let touched = null, touchedP = null;
-const ensureTouched = () => touchedP ||= rpc('touched').then(c => (touched = c));
+function ensureTouched() {
+  if (touchedP) return touchedP;
+  const request = rpc('touched').then(counts => {
+    if (touchedP === request) touched = counts;
+    return counts;
+  }, error => {
+    if (touchedP === request) touchedP = null; // allow retry after a transient error
+    throw error;
+  });
+  return touchedP = request;
+}
 // a commune's % is recomputed only when you have new traces in it (its explored-pixel count changed)
 const pxIn = code => touched ? (touched[code] || 0) : undefined;
 const beenIn = code => (touched?.[code] || 0) >= 4;
@@ -883,7 +901,6 @@ $('#fogSel').onchange = e => { fogStyle = e.target.value; ls.set('fogStyle2', fo
 $('#baseSel').value = BASES[ls.get('base')] ? ls.get('base') : 'epure';
 $('#baseSel').onchange = e => { ls.set('base', e.target.value); setBase(); };
 
-initOffline({ data, $, toast, locate, padBbox });
 $('#tol').value = radius; $('#tolV').textContent = Math.round(radius * 6);
 $('#tol').oninput = e => { $('#tolV').textContent = Math.round(e.target.value * 6); };
 $('#tol').onchange = e => {
@@ -930,7 +947,7 @@ function startCommune() {
   const saved = await idbGet('fog');
   if (saved?.keys && !fog) {
     fog = FogMap.deserialize(saved); fogMeta = saved.meta;
-    rpc('setFog', { keys: saved.keys, data: saved.data });
+    rpc('setFog', { keys: saved.keys, data: saved.data }).catch(e => toast(e.message, true));
     fogLayer.redraw();
   }
   fogStatus();

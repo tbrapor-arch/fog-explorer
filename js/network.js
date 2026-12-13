@@ -20,49 +20,71 @@ function hull(pts) { // pts: [[x,y]] sorted unique; Andrew's monotone chain
 
 // Explored pixels grouped into pieces: pixels at most `gap` apart share a piece.
 // Shared with enclosed.js. xs/ys: pixel coords, root[i]: piece of pixel i, size: root -> pixels.
-const POP = new Uint8Array(256).map((_, v) => { let c = 0; for (; v; v &= v - 1) c++; return c; });
 export function components(fog, gap = 2) {
-  // 1. list explored pixels, block by block; rowAt[bi * 64 + y] = index of the first pixel of that row
+  // Preserve the original pixel order for sampling and tie-breaking. Group the
+  // block offsets by latitude so each row can be scanned from west to east.
   const n = fog.countPixels(), xs = new Int32Array(n), ys = new Int32Array(n);
-  let cursor = 0;
-  const bIdx = new Map(), bmps = [], rowAt = new Int32Array(fog.blocks.size * 64);
+  const bands = new Map(), offsets = new Int32Array(fog.size * 64 + 1);
+  let cursor = 0, offset = 0;
   for (const [key, b] of fog.blocks) {
-    const bx = Math.floor(key / 65536) * 64, by = (key % 65536) * 64, bi = bmps.length;
-    bIdx.set(key, bi); bmps.push(b);
+    const bx = Math.floor(key / 65536) * 64, by = (key % 65536) * 64;
+    let band = bands.get(by);
+    if (!band) bands.set(by, band = []);
+    band.push({ bx, offset });
     for (let y = 0; y < 64; y++) {
-      rowAt[bi * 64 + y] = cursor;
+      offsets[offset++] = cursor;
       for (let xb = 0; xb < 8; xb++) {
         const v = b[y * 8 + xb]; if (!v) continue;
-        for (let bit = 0; bit < 8; bit++) if (v & (0x80 >> bit)) { xs[cursor] = bx + xb * 8 + bit; ys[cursor++] = by + y; }
+        for (let bit = 0; bit < 8; bit++) if (v & (0x80 >> bit)) {
+          xs[cursor] = bx + xb * 8 + bit;
+          ys[cursor++] = by + y;
+        }
       }
     }
   }
-  // index of pixel (x, y), or -1: block lookup (cached) + bits counted before it in its row
-  let lastK = -1, lastB = -1;
-  const at = (x, y) => {
-    const k = (x >> 6) * 65536 + (y >> 6);
-    if (k !== lastK) { lastK = k; const bi = bIdx.get(k); lastB = bi === undefined ? -1 : bi; }
-    if (lastB < 0) return -1;
-    const b = bmps[lastB], lx = x & 63, ly = y & 63, o = ly * 8, v = b[o + (lx >> 3)];
-    if (!(v & (0x80 >> (lx & 7)))) return -1;
-    let c = rowAt[lastB * 64 + ly] + POP[v >> (8 - (lx & 7))];
-    for (let xb = 0; xb < lx >> 3; xb++) c += POP[b[o + xb]];
-    return c;
+  offsets[offset] = cursor;
+
+  const root = new Int32Array(n);
+  const find = i => {
+    while (root[i] !== i) { root[i] = root[root[i]]; i = root[i]; }
+    return i;
   };
-  // 2. union-find over neighbours within `gap`
-  const parent = new Int32Array(n); for (let i = 0; i < n; i++) parent[i] = i;
-  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-  for (let i = 0; i < n; i++) {
-    const x = xs[i], y = ys[i];
-    for (let dy = 0; dy <= gap; dy++) for (let dx = -gap; dx <= gap; dx++) {
-      if (dy === 0 && dx <= 0) continue;
-      const j = at(x + dx, y + dy);
-      if (j < 0) continue;
-      const a = find(i), b = find(j); if (a !== b) parent[a] = b;
+  // Pixels within gap on one row are already linked. Between two sorted
+  // rows it suffices to join the closest pair and advance the leftmost
+  // pixel: any other neighbours of that pixel are connected on their row.
+  function joinRows(a, b) {
+    let i = 0, j = 0;
+    while (i < a.length && j < b.length) {
+      const dx = xs[a[i]] - xs[b[j]];
+      if (Math.abs(dx) <= gap) {
+        const u = find(a[i]), v = find(b[j]);
+        if (u !== v) root[u] = v;
+      }
+      if (dx <= 0) i++; else j++;
     }
   }
-  // 3. sizes
-  const root = parent, size = new Map();
+  const window = Array.from({ length: gap + 1 }, () => []);
+  for (const by of [...bands.keys()].sort((a, b) => a - b)) {
+    const band = bands.get(by).sort((a, b) => a.bx - b.bx);
+    for (let y = 0; y < 64; y++) {
+      const row = window[(by + y) % window.length];
+      row.length = 0;
+      let prev = -1;
+      for (let k = 0; k < band.length; k++) {
+        const pos = band[k].offset + y;
+        for (let i = offsets[pos]; i < offsets[pos + 1]; i++) {
+          root[i] = prev >= 0 && xs[i] - xs[prev] <= gap ? root[prev] : i;
+          row.push(i);
+          prev = i;
+        }
+      }
+      if (!row.length) continue;
+      for (const other of window) {
+        if (other !== row && other.length && by + y - ys[other[0]] <= gap) joinRows(row, other);
+      }
+    }
+  }
+  const size = new Map();
   for (let i = 0; i < n; i++) { const r = root[i] = find(i); size.set(r, (size.get(r) || 0) + 1); }
   return { n, gap, xs, ys, root, size };
 }

@@ -25,21 +25,24 @@ export async function fetchWays(bbox) {
   const ask = url => fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
     .then(r => { if (!r.ok) throw new Error('Overpass ' + r.status); return r.json(); })
     .then(j => j.elements.filter(e => e.type === 'way' && e.geometry && e.nodes));
-  const tries = [];
-  const race = new Promise((resolve, reject) => {
-    let failed = 0, idx = 0, timer;
-    const next = () => {
-      if (idx >= OVERPASS.length) return;
-      const p = ask(OVERPASS[idx++]);
-      tries.push(p);
-      p.then(resolve, () => { if (++failed >= OVERPASS.length) reject(new Error('serveurs indisponibles')); else next(); });
-    };
-    next();
-    timer = setTimeout(next, 7000);
-    race.finally?.(() => clearTimeout(timer));
-  });
-  try { return await race; }
-  catch (e) { throw new Error("Impossible de charger les rues d'OpenStreetMap (" + e.message + '). Réessaie dans une minute.'); }
+  // Keep the timer outside the executor: the promise does not exist until
+  // its executor has returned. Do not start more mirrors after a success.
+  let timer, finished = false;
+  try {
+    return await new Promise((resolve, reject) => {
+      let failed = 0, idx = 0;
+      const next = () => {
+        if (finished || idx === OVERPASS.length) return;
+        ask(OVERPASS[idx++]).then(resolve, () => {
+          if (++failed === OVERPASS.length) reject(new Error('serveurs indisponibles'));
+          else next();
+        });
+      };
+      next();
+      timer = setTimeout(next, 7000);
+    });
+  } catch (e) { throw new Error("Impossible de charger les rues d'OpenStreetMap (" + e.message + '). Réessaie dans une minute.'); }
+  finally { finished = true; clearTimeout(timer); }
 }
 
 // Street data is cached by cells of ~2.2 x 2.2 km, so communes and routes share what was already
@@ -167,19 +170,53 @@ export function buildNetwork(ways, fog, { radius = 2, step = 8, threshold = 0.6 
 }
 
 // ---- geometry helpers for commune polygons (GeoJSON Polygon / MultiPolygon) ----
-function inRing(x, y, ring) {
-  let inside = false;
+// Boundaries are immutable. Index long rings once, and let the index be
+// garbage-collected with the geometry. Only edges crossing the query's latitude
+// band can affect ray casting. The final test uses the original coordinates.
+const ringIndex = new WeakMap();
+function indexRing(ring) {
+  let south = Infinity, north = -Infinity;
+  for (const point of ring) {
+    south = Math.min(south, point[1]);
+    north = Math.max(north, point[1]);
+  }
+  const count = Math.min(128, Math.ceil(ring.length / 6));
+  const scale = north === south ? 0 : count / (north - south);
+  const band = y => Math.min(count - 1, Math.floor((y - south) * scale));
+  const edges = Array.from({ length: count }, () => []);
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i], [xj, yj] = ring[j];
-    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    const a = band(ring[i][1]), b = band(ring[j][1]);
+    for (let k = Math.min(a, b); k <= Math.max(a, b); k++) edges[k].push(i);
+  }
+  const index = { south, north, band, edges };
+  ringIndex.set(ring, index);
+  return index;
+}
+function inRing(x, y, ring) {
+  let candidates = null;
+  if (ring.length >= 32) {
+    const index = ringIndex.get(ring) || indexRing(ring);
+    if (y < index.south || y >= index.north) return false;
+    candidates = index.edges[index.band(y)];
+  }
+  let inside = false;
+  const n = candidates ? candidates.length : ring.length;
+  for (let k = 0; k < n; k++) {
+    const i = candidates ? candidates[k] : k;
+    const a = ring[i], b = ring[i ? i - 1 : ring.length - 1];
+    if ((a[1] > y) !== (b[1] > y) &&
+        x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
   }
   return inside;
 }
+function inPolygon(x, y, poly) {
+  if (!inRing(x, y, poly[0])) return false;
+  for (let i = 1; i < poly.length; i++) if (inRing(x, y, poly[i])) return false;
+  return true;
+}
 export function inGeometry(lon, lat, geom) {
-  const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
-  for (const poly of polys) {
-    if (inRing(lon, lat, poly[0]) && !poly.slice(1).some(h => inRing(lon, lat, h))) return true;
-  }
+  if (geom.type === 'Polygon') return inPolygon(lon, lat, geom.coordinates);
+  for (const poly of geom.coordinates) if (inPolygon(lon, lat, poly)) return true;
   return false;
 }
 export function geomBbox(geom) {
@@ -193,8 +230,9 @@ export function geomBbox(geom) {
 // A street is "finie" when ≥ 90 % of its length is credited.
 export function summarize(net, segFilter = () => true) {
   const st = { roads: { total: 0, done: 0 }, paths: { total: 0, done: 0 }, byName: new Map(), streets: 0, finished: 0 };
-  for (const s of net.segs) {
-    if (!segFilter(s)) continue;
+  for (let i = 0; i < net.segs.length; i++) {
+    const s = net.segs[i];
+    if (!segFilter(s, i)) continue;
     const w = net.ways[s.w], c = credit(s);
     const bucket = w.path ? st.paths : st.roads;
     bucket.total += s.len; bucket.done += c;

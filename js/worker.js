@@ -14,12 +14,13 @@ const ll = p => [p[1], p[0]];
 const midIn = (net, geom) => s => { const a = net.nodes.get(s.a), b = net.nodes.get(s.b); return inGeometry((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, geom); };
 
 // streets as a few long lines per kind, ready to be drawn in three strokes
-function packLines(net, filter) {
+function packLines(net, inside) {
   const out = { done: [], road: [], path: [] };
   let line = [], kind = null, lastB = null, lastW = -1;
   const flush = () => { if (line.length > 1) out[kind].push(line); line = []; };
-  for (const s of net.segs) {
-    if (filter && !filter(s)) { flush(); lastB = null; continue; }
+  for (let i = 0; i < net.segs.length; i++) {
+    if (inside && !inside[i]) { flush(); lastB = null; continue; }
+    const s = net.segs[i];
     const k = s.done ? 'done' : net.ways[s.w].path ? 'path' : 'road';
     if (s.w !== lastW || k !== kind || s.a !== lastB) { flush(); line.push(ll(net.nodes.get(s.a))); }
     line.push(ll(net.nodes.get(s.b)));
@@ -53,15 +54,15 @@ const api = {
   async analyze({ bbox, geom, radius }, prog) {
     const ways = await data.getWays(bbox, prog);
     const net = buildNetwork(ways, fog, { radius });
-    const filter = geom ? midIn(net, geom) : null;
-    const st = summarize(net, filter || (() => true));
+    const inside = geom ? Uint8Array.from(net.segs, midIn(net, geom)) : null;
+    const st = summarize(net, inside ? (_, i) => inside[i] : undefined);
     const todo = [...st.byName.values()].map(e => ({ name: e.name, total: e.total, done: e.done, left: e.total - e.done, segs: e.segs }))
       .filter(e => e.left > 30 && e.done < 0.9 * e.total).sort((a, b) => b.left - a.left);
     return {
       roads: st.roads, paths: st.paths, finished: st.finished, streets: st.streets,
       todoCount: todo.length, virgin: todo.filter(e => e.done < 1).length,
       todo: todo.slice(0, 80).map(e => ({ name: e.name, total: e.total, done: e.done, left: e.left, lines: e.segs.map(s => [ll(net.nodes.get(s.a)), ll(net.nodes.get(s.b))]) })),
-      lines: packLines(net, filter),
+      lines: packLines(net, inside),
     };
   },
 
@@ -78,24 +79,33 @@ const api = {
     if (touchedCache) return touchedCache;
     const feats = await data.loadCommunes();
     const cell = 0.02, grid = new Map(), counts = {};
+    // 180° / 0.02° = 9,000 possible latitude cells, so this key is unique.
+    const gridKey = (x, y) => x * 16384 + y;
     feats.forEach((f, i) => {
       const [s, w, n, e] = f.bbox;
       for (let x = Math.floor(w / cell); x <= Math.floor(e / cell); x++) for (let y = Math.floor(s / cell); y <= Math.floor(n / cell); y++) {
-        const k = x + ',' + y; (grid.get(k) || grid.set(k, []).get(k)).push(i);
+        const k = gridKey(x, y); (grid.get(k) || grid.set(k, []).get(k)).push(i);
       }
     });
     if (fog) for (const [key, b] of fog.blocks) {
       const gbx = Math.floor(key / 65536), gby = key % 65536;
-      for (let y = 0; y < 64; y += 2) for (let x = 0; x < 64; x += 2) {
-        if (!(b[y * 8 + (x >> 3)] & (0x80 >> (x & 7)))) continue;
-        const lon = (gbx * 64 + x) / WORLD * 360 - 180;
-        const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (gby * 64 + y) / WORLD))) * 180 / Math.PI;
-        const cands = grid.get(Math.floor(lon / cell) + ',' + Math.floor(lat / cell));
-        if (!cands) continue;
-        for (const i of cands) {
-          const [s, w, n, e] = feats[i].bbox;
-          if (lat < s || lat > n || lon < w || lon > e) continue;
-          if (inGeometry(lon, lat, feats[i].geom)) { counts[feats[i].code] = (counts[feats[i].code] || 0) + 1; break; }
+      // Each row shares one latitude. Keep precisely the original even x/y samples.
+      for (let y = 0; y < 64; y += 2) {
+        let lat, row;
+        for (let x = 0; x < 64; x += 2) {
+          if (!(b[y * 8 + (x >> 3)] & (0x80 >> (x & 7)))) continue;
+          if (lat === undefined) {
+            lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (gby * 64 + y) / WORLD))) * 180 / Math.PI;
+            row = Math.floor(lat / cell);
+          }
+          const lon = (gbx * 64 + x) / WORLD * 360 - 180;
+          const cands = grid.get(gridKey(Math.floor(lon / cell), row));
+          if (!cands) continue;
+          for (const i of cands) {
+            const [s, w, n, e] = feats[i].bbox;
+            if (lat < s || lat > n || lon < w || lon > e) continue;
+            if (inGeometry(lon, lat, feats[i].geom)) { counts[feats[i].code] = (counts[feats[i].code] || 0) + 1; break; }
+          }
         }
       }
     }
@@ -159,6 +169,12 @@ const api = {
 
 self.onmessage = async e => {
   const { id, fn, arg } = e.data;
-  try { postMessage({ id, ok: await api[fn](arg, (...p) => postMessage({ id, prog: p })) }); }
+  try {
+    const ok = await api[fn](arg, (...p) => postMessage({ id, prog: p }));
+    // serialize() created these buffers specifically for this reply. The
+    // worker's cached maps retain their own storage for later requests.
+    const transfer = ok?.comps?.flatMap(c => [c.map.keys.buffer, c.map.data.buffer]) || [];
+    postMessage({ id, ok }, transfer);
+  }
   catch (err) { postMessage({ id, err: err?.message || String(err) }); }
 };

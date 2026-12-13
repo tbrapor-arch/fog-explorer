@@ -160,12 +160,20 @@ function analyse(xs, ys, idx, { rim, minPocket, maxPts }) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const k of idx) { const x = xs[k], y = ys[k]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   const M = rim + 3, W = x1 - x0 + 1 + 2 * M, H = y1 - y0 + 1 + 2 * M, ox = x0 - M, oy = y0 - M; // cell (x, y) = pixel (ox + x, oy + y)
-  // explored pixels as runs (sorted keys y·W + x; exact integers, W·H stays far below 2^53)
-  const key = new Float64Array(idx.length);
-  idx.forEach((k, j) => { key[j] = (ys[k] - oy) * W + xs[k] - ox; });
-  key.sort();
-  const X = new Runs(H, idx.length + 1);
-  for (let y = 0, j = 0; y < H; y++) { X.row(y); for (const e = (y + 1) * W; j < key.length && key[j] < e; j++) { const x = key[j] - y * W; X.add(x, x); } }
+  // Bucket by row before sorting. Each x fits in 32 bits even at full
+  // resolution, so no world-sized composite keys or global sort are needed.
+  const offset = new Int32Array(H + 1), columns = new Int32Array(idx.length);
+  for (const k of idx) offset[ys[k] - oy + 1]++;
+  for (let y = 1; y <= H; y++) offset[y] += offset[y - 1];
+  const next = offset.slice();
+  for (const k of idx) columns[next[ys[k] - oy]++] = xs[k] - ox;
+  const X = new Runs(H, Math.min(idx.length + 1, 65536));
+  for (let y = 0; y < H; y++) {
+    X.row(y);
+    const start = offset[y], end = offset[y + 1];
+    if (end - start > 1) columns.subarray(start, end).sort();
+    for (let i = start; i < end; i++) X.add(columns[i], columns[i]);
+  }
   X.end();
   // ground area of one cell, per row
   const wRow = new Float64Array(H), px = EARTH / WORLD;

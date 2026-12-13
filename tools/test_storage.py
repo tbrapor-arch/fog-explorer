@@ -43,6 +43,19 @@ def check(page):
     }""")
     page.locator("#fileIn").set_input_files(snapshot())
     expect(status).to_contain_text("test.fwss")
+    # Freshly serialized bytes are transferable, but the worker's cache must
+    # remain usable after the first response has been sent to the page.
+    assert page.evaluate("""async () => {
+      const {rpc} = (await import('./js/initWorker.js')).initWorker();
+      const {keys, data} = await (await import('./js/store.js')).idbGet('fog');
+      await rpc('setFog', {keys, data}, null, [keys.buffer, data.buffer]);
+      if (keys.byteLength || data.byteLength) return false;
+      for (let i = 0; i < 2; i++) {
+        const network = await rpc('network');
+        if (network.comps[0].map.data[0] !== 1) return false;
+      }
+      return true;
+    }""")
     assert page.evaluate("async () => !(await (await import('./js/store.js')).idbGet('dbxCache'))")
     page.reload()
     expect(status).to_contain_text("test.fwss")

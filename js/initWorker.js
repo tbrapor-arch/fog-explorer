@@ -9,8 +9,21 @@ export function initWorker() {
     pending.delete(id);
     if (err !== undefined) p.rej(new Error(err)); else p.res(ok);
   };
-  worker.onerror = () => { for (const p of pending.values()) p.rej(new Error("Le calcul n'a pas pu démarrer. Recharge la page.")); pending.clear(); };
-  const rpc = (fn, arg, onProg) => new Promise((res, rej) => { const id = ++rid; pending.set(id, { res, rej, onProg }); worker.postMessage({ id, fn, arg }); });
-  rpc('init', { base: document.baseURI });
+  let failure;
+  worker.onerror = worker.onmessageerror = () => {
+    failure = new Error("Calcul indisponible. Recharge la page.");
+    for (const p of pending.values()) p.rej(failure);
+    pending.clear();
+  };
+  function rpc(fn, arg, onProg, transfer = []) {
+    if (failure) return Promise.reject(failure);
+    return new Promise((res, rej) => {
+      const id = ++rid;
+      pending.set(id, { res, rej, onProg });
+      try { worker.postMessage({ id, fn, arg }, transfer); }
+      catch (e) { pending.delete(id); rej(e); }
+    });
+  }
+  rpc('init', { base: document.baseURI }).catch(e => { failure = e; });
   return { rpc };
 }
