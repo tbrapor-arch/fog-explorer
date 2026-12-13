@@ -1,7 +1,7 @@
 // Explicit offline downloads must survive a read-back from IndexedDB. A previous
 // month's data may help normal browsing but cannot count as a successful update.
 import { idbGet, putRequired, ls } from './store.js';
-import { gunzipJSON } from './streets.js';
+import { mapLock, decodeMap } from './data.js';
 
 function entries(m, keys) {
   const files = (keys || Object.keys(m.tiles)).map(k => ({
@@ -16,19 +16,9 @@ function entries(m, keys) {
 
 async function valid(m, file, record) {
   if (record?.d !== file.date || !(record.b instanceof Uint8Array)) return false;
-  const bytes = record.b;
   try {
-    const expected = m.sha256?.[file.path];
-    if (expected && bytes[0] === 31 && bytes[1] === 139) {
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      return Array.from(digest, x => x.toString(16).padStart(2, '0')).join('') === expected;
-    }
-    // Older manifests and servers which decompress the file in transit.
-    if (file.bytes && bytes[0] === 31 && bytes.length !== file.bytes) return false;
-    const value = await gunzipJSON(bytes);
-    if (file.key === 'stations') return Array.isArray(value) && value.length === m.stations;
-    if (file.key === 'communes') return value.date === file.date && value.c?.length === file.n;
-    return Array.isArray(value.w) && Array.isArray(value.h) && Array.isArray(value.n);
+    await decodeMap(m, file.key, file.path, record.b, true);
+    return true;
   } catch { return false; }
 }
 
@@ -41,14 +31,15 @@ export async function checkMaps(m, { repair = false, keys, progress = () => {} }
       try {
         if (!await valid(m, file, await idbGet(file.key))) {
           if (!repair) missing++;
-          else {
+          else await mapLock(file.key, async () => {
+            if (await valid(m, file, await idbGet(file.key))) return;
             const response = await fetch('data/' + file.path, { cache: 'reload' });
             if (!response.ok) throw new Error('Données indisponibles. Vérifie ta connexion.');
             const record = { d: file.date, b: new Uint8Array(await response.arrayBuffer()) };
             if (!await valid(m, file, record)) throw new Error('Fichier cartographique invalide. Réessaie après la mise à jour.');
             await putRequired(file.key, record);
             if (!await valid(m, file, await idbGet(file.key))) throw new Error('Impossible de relire la carte enregistrée.');
-          }
+          });
         }
         progress(++done, files.length);
       } catch (e) { failure ||= e; }
@@ -102,7 +93,7 @@ export function initOffline({ data, $, toast, locate, padBbox }) {
       btn.hidden = complete;
       btn.textContent = previous || verify || repair ? 'Mettre à jour ou réparer les cartes' : `Tout garder sur ce téléphone (${mb} Mo)`;
       btn.disabled = check.disabled = local.disabled = busy = false;
-      if (m !== await data.getManifest()) update();
+      if (data.mapVersion(m) !== data.mapVersion()) update();
     }
   }
   btn.onclick = () => update(true);

@@ -3,7 +3,7 @@
 // browser like the rest: the traces it receives come from the page and go nowhere else.
 import { FogMap, WORLD } from './fog.js';
 import { buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
-import { Graph, routesAB, routesLoop, routeCommune } from './route.js';
+import { Graph, routesAB, loopSteps, prepareCommune, communeSteps } from './route.js';
 import { largestNetworks, components } from './network.js';
 import { enclosedAreas } from './enclosed.js';
 import * as data from './data.js';
@@ -45,21 +45,39 @@ async function idfTag(pts) {
 }
 const pctOf = st => ({ p: st.roads.total ? st.roads.done / st.roads.total : 0, fin: st.finished, n: st.streets, km: st.roads.total });
 
+// Allow cancellation messages between graph searches without copying the
+// street graph to another worker or throwing away warm map caches.
+async function compute(steps, signal) {
+  let last = performance.now();
+  for (;;) {
+    signal.throwIfAborted();
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (performance.now() - last >= 12) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      last = performance.now();
+    }
+  }
+}
+
+data.onDataUpdate(() => { touchedCache = null; });
 const api = {
   init({ base }) { data.setBase(base); appBase = base; },
   setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,
+  useManifest(m) { data.useManifest(m); },
 
   // full analysis of an area: statistics, streets left to finish, and the lines to draw
-  async analyze({ bbox, geom, radius }, prog) {
+  async analyze({ bbox, geom, radius }, prog, signal) {
     const ways = await data.getWays(bbox, prog);
+    signal.throwIfAborted();
     const net = buildNetwork(ways, fog, { radius });
     const inside = geom ? Uint8Array.from(net.segs, midIn(net, geom)) : null;
     const st = summarize(net, inside ? (_, i) => inside[i] : undefined);
     const todo = [...st.byName.values()].map(e => ({ name: e.name, total: e.total, done: e.done, left: e.total - e.done, segs: e.segs }))
       .filter(e => e.left > 30 && e.done < 0.9 * e.total).sort((a, b) => b.left - a.left);
     return {
-      roads: st.roads, paths: st.paths, finished: st.finished, streets: st.streets,
+      version: ways.mapVersion || 'overpass', roads: st.roads, paths: st.paths, finished: st.finished, streets: st.streets,
       todoCount: todo.length, virgin: todo.filter(e => e.done < 1).length,
       todo: todo.slice(0, 80).map(e => ({ name: e.name, total: e.total, done: e.done, left: e.left, lines: e.segs.map(s => [ll(net.nodes.get(s.a)), ll(net.nodes.get(s.b))]) })),
       lines: packLines(net, inside),
@@ -67,11 +85,14 @@ const api = {
   },
 
   // just the numbers of one commune (map taps, "update all")
-  async stats({ code, radius }) {
+  async stats({ code, radius }, prog, signal) {
     const f = await data.communeByCode(code);
     if (!f) throw new Error('Commune inconnue.');
-    const net = buildNetwork(await data.getWays(f.bbox), fog, { radius });
-    return pctOf(summarize(net, midIn(net, f.geom)));
+    signal.throwIfAborted();
+    const ways = await data.getWays(f.bbox);
+    signal.throwIfAborted();
+    const net = buildNetwork(ways, fog, { radius });
+    return { ...pctOf(summarize(net, midIn(net, f.geom))), version: f.older ? 'older' : ways.mapVersion || 'overpass' };
   },
 
   // explored pixels per commune (1 pixel out of 4 is looked at; only used to know where you have been)
@@ -132,8 +153,9 @@ const api = {
 
   stations: ({ bbox }) => data.loadStations(bbox),
 
-  async route({ mode, from, to, target, comBudget, toStation, geom, comName, bbox, charm, radius }, prog) {
+  async route({ mode, from, to, target, comBudget, toStation, geom, comName, bbox, charm, radius }, prog, signal) {
     const ways = await data.getWays(bbox, prog);
+    signal.throwIfAborted();
     prog('Croisement avec tes traces…');
     const net = buildNetwork(ways, fog, { radius });
     prog('Calcul des itinéraires…');
@@ -141,24 +163,33 @@ const api = {
     const a = g.nearest(...from);
     if (a.dist > 300) throw new Error('Aucune rue piétonne près du départ.');
     let routes;
-    if (mode === 'loop') routes = routesLoop(g, a.node, target);
+    if (mode === 'loop') routes = await compute(loopSteps(g, a.node, target), signal);
     else if (mode === 'com') {
       const inF = midIn(net, geom), inA = net.segs.map(inF);
       let ends = [a.node]; const endNames = new Map();
       if (toStation) {
         ends = [];
-        for (const x of await data.loadStations(bbox)) { const nn = g.nearest(x.lon, x.lat); if (nn.dist < 250) { ends.push(nn.node); endNames.set(nn.node, x.name); } }
+        const stations = await data.loadStations(bbox);
+        signal.throwIfAborted();
+        const nearest = g.stationIndex();
+        for (const x of stations) {
+          const { node } = nearest(x.lon, x.lat, 250);
+          if (node < 0 || endNames.has(node)) continue;
+          ends.push(node); endNames.set(node, x.name);
+        }
         if (!ends.length) throw new Error('Aucune gare trouvée autour de cette commune. Choisis « Retour au départ ».');
       }
+      const shared = prepareCommune(g, a.node, ends);
       routes = [];
       for (const [f, label] of [[0.6, 'Sortie courte'], [1, 'Sortie complète']]) {
-        const r = routeCommune(g, a.node, { budget: comBudget * f, inArea: si => inA[si], ends });
+        const r = await compute(communeSteps(g, a.node, { budget: comBudget * f, inArea: si => inA[si], ends, shared }), signal);
         if (r && r.freshIn >= 100 && !routes.some(o => Math.abs(o.len - r.len) < 100)) routes.push({ ...r, label, note: `+${km(r.freshIn)} dans ${comName}${endNames.has(r.end) ? ' · arrivée gare ' + endNames.get(r.end) : ''}` });
       }
       if (!routes.length) throw new Error(`Aucune rue nouvelle de ${comName} n'est atteignable avec ${km(comBudget)} depuis ce départ. Augmente la longueur max ou pars d'une gare plus proche.`);
     } else {
       const b = g.nearest(...to);
       if (b.dist > 300) throw new Error("Aucune rue piétonne près de l'arrivée.");
+      if (a.node === b.node) throw new Error("Départ et arrivée au même point du réseau. Éloigne les points ou choisis Boucle.");
       routes = routesAB(g, a.node, b.node) || [];
     }
     if (mode === 'loop' && !routes.length) throw new Error("Aucune boucle à moins de 15 % de la distance demandée. Essaie un autre départ ou une autre distance.");
@@ -167,14 +198,20 @@ const api = {
   },
 };
 
+const active = new Map();
 self.onmessage = async e => {
+  if (e.data.cancel) { active.get(e.data.cancel)?.abort(); return; }
   const { id, fn, arg } = e.data;
+  const controller = new AbortController();
+  active.set(id, controller);
   try {
-    const ok = await api[fn](arg, (...p) => postMessage({ id, prog: p }));
+    const ok = await api[fn](arg, (...p) => postMessage({ id, prog: p }), controller.signal);
+    if (controller.signal.aborted) return;
     // serialize() created these buffers specifically for this reply. The
     // worker's cached maps retain their own storage for later requests.
     const transfer = ok?.comps?.flatMap(c => [c.map.keys.buffer, c.map.data.buffer]) || [];
     postMessage({ id, ok }, transfer);
   }
-  catch (err) { postMessage({ id, err: err?.message || String(err) }); }
+  catch (err) { if (!controller.signal.aborted) postMessage({ id, err: err?.message || String(err) }); }
+  finally { active.delete(id); }
 };

@@ -14,15 +14,34 @@ const bytesOf = async r => new Uint8Array(await r.arrayBuffer());
 // ---- manifest: what is published, and when it was built ----
 // The last known manifest is used right away (no waiting on the network to open a commune);
 // a fresh one is fetched in the background and takes over as soon as it arrives.
-let manifest, manifestP = null, onNewData = () => {};
-export const onDataUpdate = fn => { onNewData = fn; };
+let manifest, manifestP = null;
+const listeners = new Set();
+export const onDataUpdate = fn => listeners.add(fn);
+const versions = new WeakMap();
+export function mapVersion(m = manifest) {
+  if (!m) return 'overpass';
+  if (!versions.has(m)) {
+    // Include same-day rebuilds. Only public map metadata enters this cache key.
+    let hash = 2166136261;
+    for (const c of JSON.stringify(m.sha256 || m.tiles || {})) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+    versions.set(m, [m.date, m.communes?.date, hash].join('/'));
+  }
+  return versions.get(m);
+}
+export function useManifest(m) {
+  const changed = manifest !== undefined && mapVersion(manifest) !== mapVersion(m);
+  manifest = m;
+  if (changed) {
+    tileMem.clear(); stationsAll = communesP = null;
+    for (const fn of listeners) fn(m);
+  }
+}
 async function refreshManifest() {
   const r = await fetch(url('data/manifest.json'), { cache: 'no-cache' });
   const m = r.ok ? await r.json() : null;
   if (m) {
-    const changed = manifest && (manifest.date !== m.date || manifest.communes?.date !== m.communes?.date || !!manifest.sha256 !== !!m.sha256);
-    manifest = m; idbSet('manifest', m);
-    if (changed) { tileMem.clear(); stationsAll = communesP = null; onNewData(m); }
+    useManifest(m);
+    idbSet('manifest', m);
   }
   return m;
 }
@@ -31,6 +50,7 @@ export function getManifest() {
   return manifestP ||= (async () => {
     await migrateTiles();
     const saved = await idbGet('manifest');
+    if (manifest !== undefined) return manifest;
     if (saved) { manifest = saved; refreshManifest().catch(() => {}); }
     else { try { manifest = await refreshManifest(); } catch (e) { manifest = null; } manifest ??= null; }
     return manifest;
@@ -49,26 +69,77 @@ async function migrateTiles() {
   await idbSet('tilesV2', 1);
 }
 
-// One saved file: use the phone's copy when it is the current version; otherwise download it,
-// and if that fails (offline) fall back on the older copy rather than on nothing.
-async function saved(key, path, date, have) {
-  const st = have !== undefined ? have : await idbGet(key);
-  if (st && st.d === date) return st.b;
-  try {
-    const r = await fetch(url(path));
-    if (!r.ok) throw new Error('Données indisponibles (' + r.status + ').');
-    const b = await bytesOf(r);
-    await idbSet(key, { d: date, b });
-    return b;
-  } catch (e) { if (st) return st.b; throw e; }
+// Coalesce simultaneous requests. Web Locks also cover the page and its
+// worker: after waiting, read the local copy again before fetching.
+const requests = new Map();
+function once(key, load) {
+  if (!requests.has(key)) requests.set(key, load().finally(() => requests.delete(key)));
+  return requests.get(key);
+}
+export function mapLock(key, load) {
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request('fog-explorer:' + key, load) : load();
+}
+export async function decodeMap(m, key, path, bytes, verifyOnly = false) {
+  if (!(bytes instanceof Uint8Array)) throw new Error('Données absentes.');
+  const digest = m?.sha256?.[path];
+  if (digest && bytes[0] === 31 && bytes[1] === 139) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    if (Array.from(hash, x => x.toString(16).padStart(2, '0')).join('') !== digest)
+      throw new Error('Carte endommagée.');
+    if (verifyOnly) return true;
+  }
+  const doc = await gunzipJSON(bytes);
+  const valid = key === 'stations' ? Array.isArray(doc) && (m?.stations == null || doc.length === m.stations)
+    : key === 'communes' ? Array.isArray(doc.c) && (!m?.communes ||
+        (m.communes.n == null || doc.c.length === m.communes.n) && (!doc.date || doc.date === m.communes.date))
+    : Array.isArray(doc.w) && Array.isArray(doc.h) && Array.isArray(doc.n);
+  if (!valid) throw new Error('Format cartographique invalide.');
+  return doc;
 }
 
-// ---- streets ----
-const tileMem = new Map(); // parsed tiles, small LRU
+function saved(key, path, m, have) {
+  const date = key === 'communes' ? m.communes.date : m.date;
+  return once(mapVersion(m) + key, async () => {
+    const st = have === undefined ? await idbGet(key) : have;
+    const read = async record => {
+      if (record?.d !== date) return null;
+      try { return await decodeMap(m, key, path, record.b); } catch { return null; }
+    };
+    const cached = await read(st);
+    if (cached) return { doc: cached, current: true };
+    return mapLock(key, async () => {
+      const latest = await idbGet(key);
+      const other = await read(latest);
+      if (other) return { doc: other, current: true };
+      try {
+        const response = await fetch(url('data/' + path), { cache: 'reload' });
+        if (!response.ok) throw new Error('Données indisponibles (' + response.status + ').');
+        const b = await bytesOf(response);
+        const doc = await decodeMap(m, key, path, b);
+        if (mapVersion(m) === mapVersion()) await idbSet(key, { d: date, b });
+        return { doc, current: true };
+      } catch (error) {
+        // Never keep a damaged current file or mark an old one as up-to-date.
+        if (st && st.d !== date) return { doc: await decodeMap(null, key, path, st.b), current: false };
+        throw error;
+      }
+    });
+  });
+}
+
+const tileMem = new Map();
 async function tileData(key, m, have) {
-  if (tileMem.has(key)) { const v = tileMem.get(key); tileMem.delete(key); tileMem.set(key, v); return v; }
-  const v = await gunzipJSON(await saved('tile:' + key, 'data/t/' + key + '.json.gz', m.date, have));
-  tileMem.set(key, v); if (tileMem.size > 40) tileMem.delete(tileMem.keys().next().value);
+  if (tileMem.has(key)) {
+    const v = tileMem.get(key);
+    tileMem.delete(key); tileMem.set(key, v);
+    return v;
+  }
+  const v = await saved('tile:' + key, 't/' + key + '.json.gz', m, have);
+  if (v.current && mapVersion(m) === mapVersion()) {
+    tileMem.set(key, v);
+    if (tileMem.size > 40) tileMem.delete(tileMem.keys().next().value);
+  }
   return v;
 }
 export async function getWays(bbox, onProg = () => {}) {
@@ -80,7 +151,8 @@ export async function getWays(bbox, onProg = () => {}) {
   let d = 0; onProg(0, keys.length);
   const tiles = await Promise.all(keys.map(async k => { const t = await tileData(k, m, have.get(k)); onProg(++d, keys.length); return t; }));
   const seen = new Set(), all = [];
-  for (const t of tiles) for (const w of decodeTile(t, bbox)) if (!seen.has(w.id)) { seen.add(w.id); all.push(w); }
+  for (const t of tiles) for (const w of decodeTile(t.doc, bbox)) if (!seen.has(w.id)) { seen.add(w.id); all.push(w); }
+  all.mapVersion = tiles.every(t => t.current) ? mapVersion(m) : 'older';
   return all;
 }
 export const regionalTiles = (bbox, m) => tilesFor(bbox, m.tileLat, m.tileLon).filter(k => m.tiles[k]);
@@ -101,8 +173,16 @@ async function getWaysOverpass(bbox, onProg = () => {}) {
   const worker = async () => {
     while (missing.length) {
       const c = missing.shift();
-      const ways = slimWays(await fetchWays(c.bbox));
-      cellMem.set(c.key, ways); have.set(c.key, ways); idbSet('cell:' + c.key, { t: Date.now(), ways });
+      const key = 'cell:' + c.key;
+      const ways = await once(key, () => mapLock(key, async () => {
+        const cached = await getCell(c);
+        if (cached) return cached;
+        const list = slimWays(await fetchWays(c.bbox));
+        cellMem.set(c.key, list);
+        await idbSet(key, { t: Date.now(), ways: list });
+        return list;
+      }));
+      have.set(c.key, ways);
       onProg(++done, cells.length);
     }
   };
@@ -117,14 +197,19 @@ let stationsAll = null;
 export async function loadStations(bbox) {
   const m = await getManifest();
   if (!m) {
-    const key = 'st:' + bbox.map(x => x.toFixed(2)).join(','), c = await idbGet(key);
-    if (c && Date.now() - c.t < 30 * 864e5) return c.list;
-    const list = await fetchStations(bbox); idbSet(key, { t: Date.now(), list });
-    return list;
+    const key = 'st:' + bbox.map(x => x.toFixed(2)).join(',');
+    return once(key, () => mapLock(key, async () => {
+      const c = await idbGet(key);
+      if (c && Date.now() - c.t < 30 * 864e5) return c.list;
+      const list = await fetchStations(bbox);
+      await idbSet(key, { t: Date.now(), list });
+      return list;
+    }));
   }
-  stationsAll ||= await gunzipJSON(await saved('stations', 'data/stations.json.gz', m.date));
+  const stations = stationsAll || await saved('stations', 'stations.json.gz', m);
+  if (stations.current && mapVersion(m) === mapVersion()) stationsAll = stations;
   const [s, w, n, e] = bbox, seen = new Map();
-  for (const [name, lon, lat, kind] of stationsAll) {
+  for (const [name, lon, lat, kind] of stations.doc) {
     if (lat < s || lat > n || lon < w || lon > e) continue;
     const k = name + '|' + Math.round(lat * 200) + '|' + Math.round(lon * 200), prev = seen.get(k);
     if (!prev) seen.set(k, { name, lon, lat, kind }); else if (!prev.kind.includes(kind)) prev.kind += ', ' + kind;
@@ -164,12 +249,17 @@ async function communesFromApi() { // only when the published file is missing
 }
 let communesP = null, byCode = null;
 export function loadCommunes() {
-  return communesP ||= (async () => {
+  if (communesP) return communesP;
+  const request = (async () => {
     const m = await getManifest();
-    const list = m?.communes ? decodeCommunes(await gunzipJSON(await saved('communes', 'data/communes.json.gz', m.communes.date))) : await communesFromApi();
+    const file = m?.communes ? await saved('communes', 'communes.json.gz', m) : null;
+    if (mapVersion(m) !== mapVersion()) return loadCommunes();
+    const list = file ? decodeCommunes(file.doc) : await communesFromApi();
+    if (file && !file.current) for (const f of list) f.older = true;
     byCode = new Map(list.map(f => [f.code, f]));
     return list;
-  })().catch(e => { communesP = null; throw e; });
+  })().catch(e => { if (communesP === request) communesP = null; throw e; });
+  return communesP = request;
 }
 export const communeByCode = async code => { await loadCommunes(); return byCode.get(code) || null; };
 export async function communeAt(lon, lat) {

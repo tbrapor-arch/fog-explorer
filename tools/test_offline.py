@@ -15,7 +15,7 @@ def check(page):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.context.route("https://**", lambda r: r.abort())
-    bundle = {"t/39_1221.json.gz": {"w": [[0]], "h": [], "n": []},
+    bundle = {"t/39_1221.json.gz": {"w": [[1, 0, -1, 0, [1, 1], [235200, 4885600, 100, 0]]], "h": ["residential"], "n": []},
               "stations.json.gz": [["Gare", 2, 49, "RER"]],
               "communes.json.gz": {"c": [], "date": "2026-01-01"}}
     payload = {k: gzip.compress(json.dumps(v).encode()) for k, v in bundle.items()}
@@ -48,6 +48,18 @@ def check(page):
     expect(info).to_contain_text("incomplet")
     download.click()
     expect(info).to_contain_text("vérifiées hors ligne")
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if r.url.endswith("39_1221.json.gz") else None)
+    assert page.evaluate("""async () => {
+      const s = await import('./js/store.js'), d = await import('./js/data.js');
+      const key = 'tile:39_1221', t = await s.idbGet(key), original = t.b[12];
+      t.b[12] ^= 1;
+      await s.idbSet(key, t);
+      const box = [48.85, 2.35, 48.86, 2.36];
+      const results = await Promise.all([d.getWays(box), d.getWays(box)]);
+      return results.every(r => r[0]?.id === 1) && (await s.idbGet(key)).b[12] === original;
+    }""")
+    assert len(requests) == 1, requests
     assert not errors, errors
 
 

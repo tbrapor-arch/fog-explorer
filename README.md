@@ -71,3 +71,10 @@ node tools/bench_history.mjs
 - `node tools/bench_history.mjs` mesure les réseaux et les aires entourées sur 1 612 800 pixels simulés.
 - `node tools/bench_communes.mjs /chemin/vers/communes.json.gz` utilise le [fichier public des communes](https://tbrapor-arch.github.io/fog-explorer/data/communes.json.gz) en local. La première mesure inclut le décodage et la création des index. Les trois suivantes recalculent les compteurs avec les limites déjà chargées.
 - Le repérage conserve les positions paires sur les deux axes. Les tests de limites utilisent les coordonnées originales, y compris pour les trous dans les polygones. La vérification complète des cartes téléchargées démarre à la première ouverture de Données.
+- `node tools/bench_routes.mjs` mesure séparément le rattachement de 121 gares et les deux sorties sur une grille simulée de 10 000 points. Comparer les médianes de neuf passages sur la même machine et vérifier les longueurs obtenues.
+
+## Organisation du code
+
+`app.js` initialise la carte et coordonne les onglets. `routingUI.js` gère les choix de départ, d’arrivée et les itinéraires. `conquest.js` gère la carte régionale, les filtres et le recalcul des communes. `history.js` conserve les six communes récentes et `sync.js` gère les imports et la synchronisation Dropbox.
+
+`initWorker.js` transmet les demandes et les annulations à `worker.js`. Les recherches de parcours peuvent s’arrêter entre deux étapes. Les téléchargements partagés continuent pour les autres utilisateurs du cache. Les pourcentages enregistrés deviennent obsolètes quand la version des cartes change.

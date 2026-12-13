@@ -123,7 +123,7 @@ export class Graph {
     });
   }
   // Dijkstra; stops early at `to` if given. used: Set of segs already walked (count as explored)
-  run(from, to, alpha, penalty, used, measure = false) {
+  run(from, to, alpha, penalty, used, measure = false, order = null, limit = Infinity) {
     const n = this.coords.length, dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), prevSeg = new Int32Array(n).fill(-1);
     const segs = this.segs, mult = this.mult, h = new Heap();
     // Cost includes preferences and penalties. Keep physical metres separately for loops.
@@ -131,7 +131,10 @@ export class Graph {
     if (metres) metres[from] = 0;
     dist[from] = 0; h.push(0, from);
     while (h.size) {
-      const u = h.pop();
+      const key = h.k[0], u = h.pop();
+      if (key !== dist[u]) continue; // a better path already settled this node
+      if (key > limit) break;
+      if (order) order.push(u);
       if (u === to) break;
       const du = dist[u], a = this.adj[u];
       if (!a) continue;
@@ -163,6 +166,30 @@ export class Graph {
     }
     return { node: best, dist: bd };
   }
+  // Multiple stations share a latitude index. A degree of latitude is
+  // always more than 111 km on our sphere, including across the date line.
+  stationIndex() {
+    const ids = [];
+    for (let i = 0; i < this.coords.length; i++) if (this.main[i]) ids.push(i);
+    const latAt = i => this.coords[ids[i]][1];
+    ids.sort((a,b) => this.coords[a][1] - this.coords[b][1]);
+    return (lon, lat, max = Infinity) => {
+      let lo = 0, hi = ids.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (latAt(mid) < lat) lo = mid + 1; else hi = mid;
+      }
+      let node = -1, dist = max;
+      for (const step of [-1, 1]) {
+        for (let i = step < 0 ? lo - 1 : lo; i >= 0 && i < ids.length; i += step) {
+          if (Math.abs(latAt(i) - lat) * 111000 > dist) break;
+          const id = ids[i], d = distM(lon, lat, ...this.coords[id]);
+          if (d < dist || (d === dist && id < node)) { node = id; dist = d; }
+        }
+      }
+      return { node, dist: node < 0 ? Infinity : dist };
+    };
+  }
   // penalty: Map(segIndex -> multiplier) used to avoid reusing segments on the way back
   shortest(from, to, alpha, penalty, used) {
     return this.pathTo(this.run(from, to, alpha, penalty, used), from, to);
@@ -188,6 +215,7 @@ export const PROFILES = [
 ];
 
 export function routesAB(g, a, b) {
+  if (a === b) return [];
   const out = [];
   for (const p of PROFILES) {
     const r = g.shortest(a, b, p.alpha);
@@ -202,7 +230,13 @@ export function routesAB(g, a, b) {
 // Pick a first waypoint in each direction using actual walking distances. From
 // each waypoint one more tree gives all possible second turns at once. The
 // start tree is also the return tree because the pedestrian graph is undirected.
-export function routesLoop(g, start, targetM) {
+function finish(steps) {
+  let r;
+  do { r = steps.next(); } while (!r.done);
+  return r.value;
+}
+export const routesLoop = (...args) => finish(loopSteps(...args));
+export function* loopSteps(g, start, targetM) {
   if (!g.coords[start] || !(targetM > 0)) return [];
   const [lon, lat] = g.coords[start], scale = Math.cos(lat * Math.PI / 180);
   const home = g.run(start, -1, 0.6, null, null, true);
@@ -216,6 +250,7 @@ export function routesLoop(g, start, targetM) {
     if (!anchors.has(k) || error < anchors.get(k).error) anchors.set(k, { v, error });
   }
   for (const { v } of anchors.values()) {
+    yield;
     const first = g.pathTo(home, start, v);
     const penalty = new Map(first.segs.map(si => [si, 5]));
     const onward = g.run(v, -1, 0.6, penalty, null, true);
@@ -268,27 +303,42 @@ export function toGPX(coords, name) {
 // "Cocher une commune": greedy orienteering. From the current point, go to the reachable spot that
 // collects the most new metres inside the commune per metre walked, while keeping enough budget to
 // reach a finish (the start for a loop, or the nearest station). Repeat, then walk to the finish.
-export function routeCommune(g, start, { budget, inArea, ends }) {
-  const segs = g.segs, used = new Set(), parts = [], n = g.coords.length;
-  // real walking distance from every node to the closest finish (multi-source Dijkstra),
-  // +10 % for the last leg, which takes a slightly longer way to avoid repeating streets
-  const dEnd = new Float64Array(n).fill(Infinity), h = new Heap();
-  for (const e of ends) { dEnd[e] = 0; h.push(0, e); }
+export function prepareCommune(g, start, ends) {
+  // One exact, unweighted return tree for both budgets, including the
+  // path to take if a more scenic return would exceed the limit.
+  const n = g.coords.length, h = new Heap();
+  const dist = new Float64Array(n).fill(Infinity);
+  const next = new Int32Array(n).fill(-1), edge = new Int32Array(n);
+  for (const e of new Set(ends)) { dist[e] = 0; h.push(0, e); }
   while (h.size) {
-    const u = h.pop(), a = g.adj[u]; if (!a) continue;
+    const key = h.k[0], u = h.pop(), a = g.adj[u];
+    if (key !== dist[u]) continue;
     for (let j = 0; j < a.length; j += 2) {
-      const v = a[j], nd = dEnd[u] + segs[a[j + 1]].len;
-      if (nd < dEnd[v] - 1e-9) { dEnd[v] = nd; h.push(nd, v); }
+      const v = a[j], si = a[j+1], nd = dist[u] + g.segs[si].len;
+      if (nd < dist[v]) {
+        dist[v] = nd; next[v] = u; edge[v] = si;
+        h.push(nd, v);
+      }
     }
   }
-  const toEnd = v => dEnd[v] * 1.1;
+  const order = [];
+  const first = g.run(start, -1, 0.35, null, null, false, order);
+  return { dist, next, edge, order, first };
+}
+
+export const routeCommune = (...args) => finish(communeSteps(...args));
+export function* communeSteps(g, start, { budget, inArea, ends, shared = prepareCommune(g, start, ends) }) {
+  const segs = g.segs, used = new Set(), parts = [], n = g.coords.length;
+  if (shared.dist[start] > budget) return null;
+  const toEnd = v => shared.dist[v] * 1.1;
   const real = new Float64Array(n), gain = new Float64Array(n);
   let cur = start, walked = 0;
   for (let iter = 0; iter < 80; iter++) {
-    const t = g.run(cur, -1, 0.35, null, used);
-    const idx = [];
-    for (let v = 0; v < n; v++) if (t.dist[v] < Infinity) idx.push(v);
-    idx.sort((a, b) => t.dist[a] - t.dist[b]);
+    yield;
+    // Dijkstra already finalizes vertices in increasing cost order. No
+    // extra sort. No feasible leg can cost over 1.4 times its real length.
+    const idx = iter ? [] : shared.order;
+    const t = iter ? g.run(cur, -1, 0.35, null, used, false, idx, 1.4 * (budget - walked)) : shared.first;
     real[cur] = 0; gain[cur] = 0;
     let best = -1, bs = 0;
     for (const v of idx) {
@@ -298,7 +348,7 @@ export function routeCommune(g, start, { budget, inArea, ends }) {
       gain[v] = gain[p] + (!s.done && !used.has(si) && inArea(si) ? s.len : 0);
       if (gain[v] < 120 || walked + real[v] + toEnd(v) > budget) continue;
       const sc = gain[v] / (real[v] + 150);
-      if (sc > bs) { bs = sc; best = v; }
+      if (sc > bs || (sc === bs && (t.dist[v] < t.dist[best] || (t.dist[v] === t.dist[best] && v < best)))) { bs = sc; best = v; }
     }
     if (best < 0) break;
     const p = g.pathTo(t, cur, best);
@@ -306,19 +356,24 @@ export function routeCommune(g, start, { budget, inArea, ends }) {
   }
   // last leg: avoid repeating streets if it still fits the budget, else the shortest way
   const realLen = p => p.segs.reduce((m, si) => m + segs[si].len, 0);
-  const lastLeg = (alpha, pen) => {
-    const t = g.run(cur, -1, alpha, pen, used);
-    let e = -1, ed = Infinity;
-    for (const x of ends) if (t.dist[x] < ed) { ed = t.dist[x]; e = x; }
-    return e < 0 ? null : { e, p: e === cur ? null : g.pathTo(t, cur, e) };
-  };
-  let last = lastLeg(0.6, new Map([...used].map(s => [s, 2])));
-  if (!last) return null;
-  if (last.p && walked + realLen(last.p) > budget) last = lastLeg(1, null) || last;
-  const e = last.e;
-  if (last.p) parts.push(last.p);
+  let e = cur;
+  if (shared.dist[cur] > 0) {
+    yield;
+    const t = g.run(cur, -1, 0.6, new Map([...used].map(s => [s, 2])), used);
+    e = ends.reduce((a,b) => t.dist[b] < t.dist[a] ? b : a);
+    let last = g.pathTo(t, cur, e);
+    if (!last || walked + realLen(last) > budget) {
+      last = { path: [cur], segs: [] };
+      e = cur;
+      while (shared.next[e] !== -1) {
+        last.segs.push(shared.edge[e]); e = shared.next[e]; last.path.push(e);
+      }
+    }
+    parts.push(last);
+  }
   if (!parts.length) return null;
   const d = g.describe(parts);
+  if (d.len > budget) return null;
   const seen = new Set(); let freshIn = 0;
   for (const si of d.segs) { if (!seen.has(si) && !segs[si].done && inArea(si)) freshIn += segs[si].len; seen.add(si); }
   return { ...d, freshIn, end: e };
