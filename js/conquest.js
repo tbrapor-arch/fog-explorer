@@ -162,7 +162,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
         ${st.roads && !st.roads.missing ? `<span class="bar"><i style="width:${st.roads.percent}%"></i></span>` : ''}</span></li>`; }).join('')}</ul>` : ''}
       <div class="row wrap">
         ${pending && pending < roads.missing && !batch ? `<button id="visitedCalc" class="btn small">Actualiser les communes visitées (${pending})</button>` : ''}
-        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Calculer les rues · ${roads.missing} commune${roads.missing > 1 ? 's' : ''}</button>` : ''}
+        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Mettre à jour ${roads.missing} commune${roads.missing > 1 ? 's' : ''} · rues</button>` : ''}
       </div>
       ${roads.missing ? '<p class="muted small">Le calcul inclut les communes vierges et peut télécharger des cartes. Reprise possible après arrêt.</p>' : ''}
       <p id="conquestProg" class="muted small" hidden></p>`;
