@@ -1,4 +1,3 @@
-import { initHK } from './hk.js';
 import { paintFog } from './paintFog.js';
 import { initOffline } from './offline.js';
 import { initWorker } from './initWorker.js';
@@ -24,10 +23,43 @@ const phone = () => matchMedia('(max-width: 819px)').matches;
 let fog = null, fogMeta = null, wiping = false;
 let radius = +(ls.get('tol') || 2);
 
-const { rpc } = initWorker();
+const hk = ls.get('region') === 'hk';
+data.setRegion(hk);
+const region = $('#region');
+region.value = hk ? 'hk' : 'idf';
+region.onchange = () => {
+  if (sync.importing || wiping) {
+    region.value = hk ? 'hk' : 'idf';
+    toast("Attends la fin de l’import ou de l’effacement.", true);
+    return;
+  }
+  ls.set('region', region.value);
+  if (ls.get('region') === region.value) location.reload();
+  else toast('Impossible de mémoriser la région.', true);
+};
+if (hk) {
+  $('[data-tab="commune"] span').textContent = 'District';
+  $('[data-tab="idf"] span').textContent = 'Hong Kong';
+  $('label[for="communeQ"]').textContent = 'District';
+  $('#communeQ').placeholder = 'Wan Chai, 灣仔…';
+  $('#communeHere').title = 'District où je suis';
+  $('#idfBtn').title = 'Carte des districts';
+  $('#modeCom').textContent = 'Cocher un district';
+  $('#comName').parentElement.firstChild.textContent = 'District à cocher · ';
+  $('#comName').textContent = 'aucun';
+  $('#idfMaps').hidden = true;
+  $('#region').parentElement.querySelector('small').textContent =
+    'À Hong Kong, les rues et les stations sont téléchargées à la demande. Tes traces restent sur cet appareil.';
+  const titles = $$('[data-pane="idf"] h3');
+  titles[0].textContent = 'Mes districts';
+  titles.at(-1).textContent = 'Les 18 districts · % des rues';
+  $('#conquestBtn').textContent = 'Afficher la carte des districts';
+  $('#comTable p').textContent = 'La liste apparaît avec la carte des districts.';
+}
+const { rpc } = initWorker(hk);
 
 // ---------------- map ----------------
-const map = L.map('map', { zoomControl: false, preferCanvas: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView([48.8566, 2.3522], 12);
+const map = L.map('map', { zoomControl: false, preferCanvas: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView(hk ? [22.32,114.17] : [48.8566, 2.3522], hk ? 11 : 12);
 if (matchMedia('(pointer: fine)').matches) L.control.zoom({ position: 'bottomright' }).addTo(map);
 window.__map = map; // handy for debugging from the console
 let base, baseLabels;
@@ -90,14 +122,13 @@ async function setFog(f, meta, cache) {
   // FogMap shares its bytes with IndexedDB's returned object and needs them.
   await rpc('setFog', ser, null, [ser.keys.buffer, ser.data.buffer]);
   fogLayer.redraw(); fogStatus();
-  if (curTab === 'hk') hk.open();
   if (current) analyze(current, false);
   if (conquest.active) showConquest();
 }
 
 // tabs. Each tab shows only its own layers on the map, with its own legend and its own headline.
 let curTab = 'commune';
-const legendFor = {}, heads = { hk: ['Hong Kong',''],  commune: ['Commune', ''], route: ['Itinéraire', ''], idf: ['Île-de-France', ''], data: ['Données et réglages', ''] };
+const legendFor = {}, heads = { commune: [hk ? 'District' : 'Commune', ''], route: ['Itinéraire', ''], idf: [hk ? 'Hong Kong' : 'Île-de-France', ''], data: ['Données et réglages', ''] };
 function setHead(tab, title, sub = '') { heads[tab] = [title, sub]; if (tab === curTab) { $('#hTitle').textContent = title; $('#hSub').textContent = sub; } }
 function setLegend(tab, html) { if (html !== undefined) legendFor[tab] = html; if (tab !== curTab) return; const h = legendFor[curTab]; $('#legend').hidden = !h; if (h) $('#legend').innerHTML = h; }
 function tabLayers() {
@@ -121,7 +152,6 @@ function tabLayers() {
 let offlineReady = false;
 function selectTab(t) {
   if (curTab === 'route' && t !== curTab) cancelChoice();
-  if (curTab === 'hk' && t !== 'hk') hk.leave();
   curTab = t;
   $$('.nav button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === t));
   $$('.pane').forEach(p => (p.hidden = p.dataset.pane !== t));
@@ -129,12 +159,11 @@ function selectTab(t) {
   tabLayers();
   // Checking the whole region reads hundreds of local files. Defer that
   // pass until the user actually opens the data panel.
-  if (t === 'data' && !offlineReady) {
+  if (t === 'data' && !hk && !offlineReady) {
     initOffline({ data, $, toast, locate, padBbox });
     offlineReady = true;
   }
-  if (t === 'hk') hk.open();
-  if (t === 'idf' && fog && !conquest.active) showConquest();
+  if (t === 'idf' && (fog || hk) && !conquest.active) showConquest();
 }
 const showTab = t => { selectTab(t); sheetOpen(); };
 $$('.nav button').forEach(b => b.onclick = () => { if (curTab === b.dataset.tab && phone()) setSheet(sheet.at === 'peek' ? 'half' : 'peek'); else showTab(b.dataset.tab); });
@@ -166,12 +195,12 @@ async function analyze(area, fitView = true) {
     const gj = L.geoJSON(area.geom, { style: { color: css('--fg'), weight: 2, opacity: .7, fill: false, dashArray: '6 4' }, interactive: false }).addTo(outlineLayer);
     if (fitView) fit(gj.getBounds());
   }
-  if (routing.mode === 'com') $('#comName').textContent = area.geom ? area.name : "aucune (choisis-la dans l'onglet Commune)";
+  if (routing.mode === 'com') $('#comName').textContent = area.geom ? area.name : "aucun choix";
   if (!fog) { out.innerHTML = `<div class="empty"><b>Il manque tes traces.</b> Va dans Données pour charger ton snapshot ou connecter Dropbox.</div>`; return; }
   out.innerHTML = '<div class="skel" style="height:58px"></div><div class="skel" style="height:40px"></div><div class="skel" style="height:62px"></div>';
   chip('Rues de ' + area.name + '…', 'busy');
   try {
-    const r = await rpc('analyze', { bbox: area.bbox, geom: area.geom || null, radius }, (d, t) => chip(progTxt('Téléchargement des rues', d, t), 'busy'), [], analysis.signal);
+    const r = await rpc('analyze', { code: area.code, bbox: area.bbox, geom: area.geom || null, radius }, (d, t) => chip(progTxt('Téléchargement des rues', d, t), 'busy'), [], analysis.signal);
     if (tok !== anaTok) return;
     drawStreets(r.lines);
     renderStats(area, r);
@@ -185,7 +214,7 @@ function renderStats(area, r) {
   const nx = lv < 5 ? Math.max(lv + 1, 2) : 0, need = nx ? Math.max(0, LEVEL_MIN[nx] * rd.total - rd.done) : 0;
   const next = !rd.total ? '' : nx
     ? `<p class="next">Encore <b>${km(need)}</b> de rues nouvelles pour passer « ${LEVELS[nx]} ».</p>`
-    : `<p class="next">Commune finie. Il reste <b>${km(rd.total - rd.done)}</b> pour atteindre 100 %.</p>`;
+    : `<p class="next">${hk ? 'District terminé.' : 'Commune finie.'} Il reste <b>${km(rd.total - rd.done)}</b> pour atteindre 100 %.</p>`;
   $('#communeOut').innerHTML = `
     <div class="hero">
       <div class="pc">${P}<i>%</i></div>
@@ -258,8 +287,8 @@ async function showNetwork(i = 0) {
 }
 $('#netBtn').onclick = () => showNetwork();
 // trips outside Île-de-France stay in the lists, with a discreet flag
-const idfLabel = v => v === 'out' ? 'hors Île-de-France' : v === 'part' ? 'en partie hors Île-de-France' : '';
-const flag = v => v === 'out' || v === 'part' ? ` <small class="flag">${v === 'out' ? 'hors IDF' : 'en partie hors IDF'}</small>` : '';
+const idfLabel = v => v === 'out' ? 'hors région' : v === 'part' ? 'en partie hors région' : '';
+const flag = v => v === 'out' || v === 'part' ? ` <small class="flag">${v === 'out' ? 'hors région' : 'en partie hors région'}</small>` : '';
 
 // ---- biggest area fully encircled by your traces: its frontier, your traces inside ----
 // Drawn alone (see tabLayers): commune limits as thin grey lines, no conquest colours; the traces
@@ -323,25 +352,25 @@ $('#communeQ').addEventListener('input', async e => {
   try {
     const list = await data.searchCommunes(q, 8);
     if (n !== suggestN) return;
-    ul.innerHTML = list.map(f => { const p = conquest.stat(f.code); return `<li data-code="${f.code}">${lvDot(levelOf(f.code))}<span>${esc(f.nom)} <small>${esc(f.cp)}</small></span><span class="r">${p ? Math.round(p.p * 100) + ' %' : ''}</span></li>`; }).join('') || '<li class="muted">Aucune commune d\'Île-de-France à ce nom</li>';
+    ul.innerHTML = list.map(f => { const p = conquest.stat(f.code); return `<li data-code="${f.code}">${lvDot(levelOf(f.code))}<span>${esc(f.nom)} <small>${esc(f.cp)}</small></span><span class="r">${p ? Math.round(p.p * 100) + ' %' : ''}</span></li>`; }).join('') || '<li class="muted">Aucun résultat dans cette région</li>';
     ul.hidden = false;
-  } catch (err) { ul.hidden = true; toast("Limites des communes indisponibles : ouvre une fois l'appli avec du réseau pour les garder sur ce téléphone.", true); }
+  } catch (err) { ul.hidden = true; toast("Limites indisponibles : ouvre une fois l'appli avec du réseau pour les garder sur ce téléphone.", true); }
 });
 $('#communeList').onclick = e => { const li = e.target.closest('li[data-code]'); if (li) { $('#communeList').hidden = true; $('#communeQ').blur(); openCommune(li.dataset.code); } };
 $('#communeQ').addEventListener('keydown', e => { if (e.key === 'Enter') $('#communeList li[data-code]')?.click(); });
 async function openCommune(code, fitView = true) {
   let f;
   try { f = await data.communeByCode(code); }
-  catch (e) { toast("Limites des communes indisponibles : ouvre une fois l'appli avec du réseau pour les garder sur ce téléphone.", true); return; }
-  if (!f) { toast('Commune introuvable.', true); return; }
-  ls.set('lastCommune', code); $('#communeQ').value = f.nom;
+  catch (e) { toast("Limites indisponibles : ouvre une fois l'appli avec du réseau pour les garder sur ce téléphone.", true); return; }
+  if (!f) { toast('Zone introuvable.', true); return; }
+  ls.set(data.regionKey('lastCommune'), code); $('#communeQ').value = f.nom;
   const p = analyze({ name: f.nom, code, older: f.older, geom: f.geom, bbox: f.bbox }, fitView);
   addRecent(f);
   return p;
 }
 $('#communeHere').onclick = () => locate(async ([lon, lat]) => {
   const f = await data.communeAt(lon, lat).catch(() => null);
-  if (f) openCommune(f.code); else toast("Tu n'es dans aucune commune d'Île-de-France connue.", true);
+  if (f) openCommune(f.code); else toast("Position hors de la région sélectionnée.", true);
 });
 $('#viewHere').onclick = () => {
   if (map.getZoom() < 14) { toast('Zoome un peu plus (quartier) pour analyser la zone affichée.'); return; }
@@ -361,8 +390,7 @@ const ui = { $, $$, css, esc, pct, phone, toast, setHead, setLegend, rpc, map, s
 const conquest = initConquest({ ui, state, showTab, selectTab, tabLayers, openCommune });
 const { conquestLayer, conqRenderer, showConquest, drawConquest, tapStats, levelOf,
   lvDot, levelFromPct, LEVELS, LEVEL_MIN, savePct, pctsReady } = conquest;
-const hk = initHK(ui, state, showTab);
-const routing = initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapStats: p => curTab !== 'hk' && tapStats(p), progTxt });
+const routing = initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapStats, progTxt });
 const { clearRoute, setMode, cancelChoice, padBbox } = routing;
 const { addRecent, drawRecents } = initHistory({ $, esc, levelOf, lvDot, openCommune, state });
 const sync = initSync({ $, state, chip, toast, fogStatus, setFog, startCommune, esc });
@@ -412,9 +440,9 @@ $('#wipeYes').onclick = async () => {
 
 // ---------------- startup ----------------
 function startCommune() {
-  const last = ls.get('lastCommune');
+  const last = ls.get(data.regionKey('lastCommune'));
   if (last) { openCommune(last); return; }
-  $('#communeOut').innerHTML = `<div class="empty"><b>Choisis une commune.</b> Tape son nom, touche <b>Ici</b> pour celle où tu es, ou touche la carte.</div>`;
+  $('#communeOut').innerHTML = `<div class="empty"><b>${hk ? 'Choisis un district.' : 'Choisis une commune.'}</b> Tape son nom, touche <b>Ici</b> pour ta position, ou touche la carte.</div>`;
 }
 (async () => {
   dbxUi(); drawRecents();
@@ -430,6 +458,7 @@ function startCommune() {
   }
   fogStatus();
   await pctsReady;
+  if (hk && conquest.active) { conquest.reset(false); showConquest(); }
   if (redirected) await syncDropbox();
   else if (dbx.isConnected() && ls.get('dbx_auto') !== '0' && !new URLSearchParams(location.search).has('nosync')) syncDropbox();
   if (!fog) {

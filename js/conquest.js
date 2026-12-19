@@ -20,6 +20,10 @@ function roadSummary(features, stats, stale) {
 
 export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCommune }) {
   const { $, $$, css, esc, toast, setHead, setLegend, rpc, map, sheet } = ui;
+  const hk = data.isHK, noun = hk ? 'district' : 'commune';
+  const regionName = hk ? 'Hong Kong' : 'Île-de-France';
+  const areaText = n => n.toLocaleString('fr-FR',{maximumFractionDigits:5});
+  const share = (v,t) => t ? areaText(100*v/t) + ' %' : '—';
   const { fit, sheetPeek } = sheet;
   // ---------------- levels ----------------
   // By % of street length walked. "Finie" stops at 90 %: a few streets are always unreachable or badly mapped.
@@ -30,9 +34,9 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     return touchedOrPos || p > 0 ? 1 : 0;
   }
   let pcts = {};
-  const pctsReady = idbGet('pcts').then(v => { if (v?.radius === state.radius && v.values) pcts = v.values; });
+  const pctsReady = idbGet(data.regionKey('pcts')).then(v => { if (v?.radius === state.radius && v.values) pcts = v.values; });
   function persistStats() {
-    if (!state.wiping) return idbSet('pcts', { radius: state.radius, values: pcts });
+    if (!state.wiping) return idbSet(data.regionKey('pcts'), { radius: state.radius, values: pcts });
   }
   let touched = null, touchedP = null;
   function ensureTouched() {
@@ -48,7 +52,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   }
   // a commune's % is recomputed only when you have new traces in it (its explored-pixel count changed)
   const pxIn = code => touched ? (touched[code] || 0) : undefined;
-  const beenIn = code => (touched?.[code] || 0) >= 4;
+  const beenIn = code => (touched?.[code] || 0) >= (hk ? Number.EPSILON : 4);
   const isStale = code => { const e = pcts[code]; if (!e) return beenIn(code); if (e.version !== data.mapVersion() || e.px === undefined) return true; return touched ? e.px !== pxIn(code) : false; };
   const levelOf = code => { const p = pcts[code]?.p; return p !== undefined ? levelFromPct(p, beenIn(code) || !touched) : beenIn(code) ? 1 : 0; };
   async function savePct(code, e, target = pcts) {
@@ -66,7 +70,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   const conquestLayer = L.layerGroup();
   const DEPTS = { '75': 'Paris', '77': 'Seine-et-Marne', '78': 'Yvelines', '91': 'Essonne', '92': 'Hauts-de-Seine', '93': 'Seine-Saint-Denis', '94': 'Val-de-Marne', '95': "Val-d'Oise" };
   const deptOf = code => code.slice(0, 2);
-  let conqDept = ls.get('conqDept') || 'all', conqView = ls.get('conqView') || 'visit', deptGeo = null;
+  let conqDept = hk ? 'all' : ls.get('conqDept') || 'all', conqView = ls.get('conqView') || 'visit', deptGeo = null;
   const visited = code => levelOf(code) > 0;
 
   // Group by department and colour. Rebuild only groups whose membership
@@ -127,24 +131,27 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     const pending = feats.filter(f => beenIn(f.code) && isStale(f.code)).length;
     const roads = roadSummary(feats, pcts, isStale);
     const region = conqDept === 'all';
-    if (region) {
+    if (region && !hk) {
       for (const code of Object.keys(per)) {
         per[code].roads = roadSummary(feats.filter(f => deptOf(f.code) === code), pcts, isStale);
       }
     }
-    const place = conqDept === 'all' ? 'en Île-de-France' : (conqDept === '75' ? 'à Paris' : 'en ' + DEPTS[conqDept]);
+    const explored = hk ? feats.reduce((sum,f)=>sum+(pxIn(f.code)||0),0) : 0;
+    const surface = hk ? feats.reduce((sum,f)=>sum+f.area,0) : 0;
+    const place = hk ? 'à Hong Kong' : conqDept === 'all' ? 'en Île-de-France' : (conqDept === '75' ? 'à Paris' : 'en ' + DEPTS[conqDept]);
     const plur = vis > 1 ? 's' : '';
-    setHead('idf', conqDept === 'all' ? 'Île-de-France' : DEPTS[conqDept], `${vis} commune${plur} sur ${tot}`);
+    setHead('idf', conqDept === 'all' ? regionName : DEPTS[conqDept], `${vis} ${noun}${plur} sur ${tot}`);
     $('#conquest').innerHTML = `
       ${region ? '' : '<button id="backIdf" class="btn small">← Île-de-France</button>'}
       <div class="stat">
-        <div class="big">${vis}<small>commune${plur} visitée${plur} sur ${tot} ${place}</small></div>
+        <div class="big">${vis}<small>${noun}${plur} ${hk ? 'visité' : 'visitée'}${plur} sur ${tot} ${place}</small></div>
         <div class="bar"><i style="width:${tot ? 100 * vis / tot : 0}%"></i></div>
       </div>
       <div class="row">
-        <span class="muted small">Rues parcourues · ${roads.distance} ${roads.missing ? '· partiel (' + (tot - roads.missing) + '/' + tot + ' communes)' : 'sur ' + km(roads.total) + ' · ' + roads.label}</span>
+        <span class="muted small">Rues parcourues · ${roads.distance} ${roads.missing ? '· partiel (' + (tot - roads.missing) + '/' + tot + ' ' + noun + 's)' : 'sur ' + km(roads.total) + ' · ' + roads.label}</span>
       </div>
-      <div class="row">
+      ${hk ? `<p class="muted small">${areaText(explored)} km² explorés · ${share(explored,surface)} du territoire. Limites estimées d’après <a href="https://github.com/southparkstan123/hong-kong-geojson" target="_blank" rel="noopener">Hong Kong GeoJSON</a>.</p>` : ''}
+      <div class="row" ${hk ? 'hidden' : ''}>
         <select id="conqDept" class="grow" aria-label="Zone">
           <option value="all">Toute l'Île-de-France</option>
           ${Object.entries(DEPTS).map(([c, nm]) => `<option value="${c}" ${c === conqDept ? 'selected' : ''}>${c} · ${nm}</option>`).join('')}
@@ -156,15 +163,15 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
       </div>
       ${conqView === 'levels' ? `<div class="levels">${LEVELS.map((l, i) => `<div><b>${n[i]}</b><span><i style="background:${cols[i]}"></i>${l}s</span></div>`).join('')}</div>
       <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise 50–90 %, finie ≥ 90 %.</p>` : ''}
-      ${conqDept === 'all' ? `<ul class="list" id="deptList">${Object.entries(DEPTS).map(([c, nm]) => { const st = per[c] || { n: 0, v: 0 }; return `
+      ${!hk && conqDept === 'all' ? `<ul class="list" id="deptList">${Object.entries(DEPTS).map(([c, nm]) => { const st = per[c] || { n: 0, v: 0 }; return `
         <li data-d="${c}"><span class="n">${c} · ${esc(nm)}</span><span class="v">${st.roads?.label || '—'}</span>
         <span class="s">${st.v}/${st.n} communes · ${st.roads?.distance || '—'} de rues
         ${st.roads && !st.roads.missing ? `<span class="bar"><i style="width:${st.roads.percent}%"></i></span>` : ''}</span></li>`; }).join('')}</ul>` : ''}
       <div class="row wrap">
-        ${pending && pending < roads.missing && !batch ? `<button id="visitedCalc" class="btn small">Actualiser les communes visitées (${pending})</button>` : ''}
-        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Mettre à jour ${roads.missing} commune${roads.missing > 1 ? 's' : ''} · rues</button>` : ''}
+        ${pending && pending < roads.missing && !batch ? `<button id="visitedCalc" class="btn small">Actualiser les zones visitées (${pending})</button>` : ''}
+        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Mettre à jour ${roads.missing} ${noun}${roads.missing > 1 ? 's' : ''} · rues</button>` : ''}
       </div>
-      ${roads.missing ? '<p class="muted small">Le calcul inclut les communes vierges et peut télécharger des cartes. Reprise possible après arrêt.</p>' : ''}
+      ${roads.missing ? '<p class="muted small">Le calcul inclut les zones vierges et peut télécharger des cartes. Reprise possible après arrêt.</p>' : ''}
       <p id="conquestProg" class="muted small" hidden></p>`;
     if (!state.areaOn) setLegend('idf', conqView === 'visit'
       ? `<span><i class="sq" style="background:${cVis}"></i>visitée</span><span><i class="sq" style="background:${cNo}"></i>pas encore</span>`
@@ -180,6 +187,10 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     $('#cvLevels').onclick = () => { conqView = 'levels'; ls.set('conqView', conqView); drawConquest(); };
     $$('#deptList li').forEach(li => li.onclick = () => { stop(); conqDept = li.dataset.d; ls.set('conqDept', conqDept); drawConquest(true); });
     if ($('#visitedCalc')) $('#visitedCalc').onclick = () => calcAll(true);
+    if (hk && !state.fog) {
+      $('#conquest .row.wrap').innerHTML = '<button class="btn small" id="hkImport">Charger mes traces</button>';
+      $('#hkImport').onclick = () => showTab('data');
+    }
     const btn = $('#conquestCalc');
     if (btn) {
       btn.onclick = () => batch ? stop() : calcAll();
@@ -189,22 +200,23 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   }
 
   // table: every commune with its %, level and when the % was last computed
-  let tableAll = false, tableQ = '';
+  let tableAll = hk, tableQ = '';
   const fmtDay = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: '2-digit' });
   function drawComTable(feats) {
+    const explored = hk ? feats.reduce((sum,f)=>sum+(pxIn(f.code)||0),0) : 0;
     const rows = feats.filter(f => (tableAll || levelOf(f.code) > 0 || (pcts[f.code] && !pcts[f.code].background)) && (!tableQ || f.key.includes(tableQ)))
       .map(f => ({ f, p: pcts[f.code], lv: levelOf(f.code) }))
-      .sort((a, b) => (b.p?.p ?? -1) - (a.p?.p ?? -1) || a.f.nom.localeCompare(b.f.nom));
+      .sort((a, b) => (b.p?.p ?? -1) - (a.p?.p ?? -1) || (hk ? (pxIn(b.f.code)||0)-(pxIn(a.f.code)||0) : 0) || a.f.nom.localeCompare(b.f.nom));
     const stale = r => r.p && isStale(r.f.code);
     const list = () => `${rows.slice(0, 400).map(r => `
-        <li data-code="${r.f.code}"><span class="n">${lvDot(r.lv)}${esc(r.f.nom)}</span><span class="v">${r.p ? Math.round(r.p.p * 100) + ' %' : '—'}</span>
-        <span class="s">${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
+        <li data-code="${r.f.code}"><span class="n">${lvDot(r.lv)}${esc(r.f.nom)}</span><span class="v">${r.p ? (hk ? (100*r.p.p).toLocaleString('fr-FR',{maximumFractionDigits:2}) : Math.round(r.p.p * 100)) + ' %' : '—'}</span>
+        <span class="s">${hk && r.p ? km(r.p.p*r.p.km) + " sur " + km(r.p.km) + " de rues<br>" : ""}${hk ? `${areaText(pxIn(r.f.code)||0)} km² · ${share(pxIn(r.f.code)||0,r.f.area)} du district · ${share(pxIn(r.f.code)||0,explored)} de ton exploration<br>` : ''}${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
     if (!$('#tableQ')) {
       $('#comTable').innerHTML = `
-        <div class="row"><input id="tableQ" type="search" placeholder="Filtrer les communes" autocomplete="off">
-        <label class="check small"><input type="checkbox" id="tableAll"> vierges aussi</label></div>
+        <div class="row"><input id="tableQ" type="search" placeholder="Filtrer les ${noun}s" autocomplete="off">
+        <label class="check small"><input type="checkbox" id="tableAll" ${tableAll ? 'checked' : ''}> vierges aussi</label></div>
         <ul class="list" id="tableList"></ul><p class="muted small" id="tableMore" hidden></p>`;
-      $('#tableQ').oninput = e => { tableQ = e.target.value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); drawComTable(tableFeats); };
+      $('#tableQ').oninput = e => { tableQ = data.norm(e.target.value); drawComTable(tableFeats); };
       $('#tableAll').onchange = e => { tableAll = e.target.checked; drawComTable(tableFeats); };
       $('#tableList').onclick = e => { const li = e.target.closest('li[data-code]'); if (li) { showTab('commune'); openCommune(li.dataset.code); } };
     }
@@ -215,21 +227,21 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   let tableFeats = [];
   function hideConquest() {
     conquestOn = false; tabLayers();
-    if (!state.areaOn) setLegend('idf', ''); setHead('idf', 'Île-de-France');
+    if (!state.areaOn) setLegend('idf', ''); setHead('idf', regionName);
     $('#conquest').innerHTML = '<button id="conquestBtn" class="btn">Afficher la carte de mes communes</button>'; $('#conquestBtn').onclick = () => showConquest();
   }
   async function showConquest() {
-    if (!state.fog) { toast("Charge d'abord tes traces (onglet Données).", true); showTab('data'); return; }
+    if (!state.fog && !hk) { toast("Charge d'abord tes traces (onglet Données).", true); showTab('data'); return; }
     if (!idfFeats) $('#conquest').innerHTML = '<div class="skel" style="height:64px"></div>';
     try {
       idfFeats = await data.loadCommunes();
-      deptGeo ||= await fetch('geo/departements-idf.geojson').then(r => r.json()).catch(() => null);
+      if (!hk) deptGeo ||= await fetch('geo/departements-idf.geojson').then(r => r.json()).catch(() => null);
       await Promise.all([ensureTouched(), pctsReady]);
       const first = !conquestOn;
       conquestOn = true; tabLayers();
       drawConquest(first);
-      if (first && !deptGeo) fit(L.latLngBounds([[48.12, 1.45], [49.24, 3.56]]));
-    } catch (e) { hideConquest(); toast('Limites des communes indisponibles : ouvre une fois l\'appli avec du réseau pour les garder sur ce téléphone.', true); }
+      if (first && !deptGeo) fit(L.latLngBounds(hk ? [[22.14,113.81],[22.57,114.45]] : [[48.12, 1.45], [49.24, 3.56]]));
+    } catch (e) { hideConquest(); toast('Limites des zones indisponibles : ouvre une fois l\'appli avec du réseau pour les garder sur ce téléphone.', true); }
   }
   $('#conquestBtn').onclick = () => showConquest();
   map.on('zoomend', () => map.getContainer().classList.toggle('zlo', map.getZoom() < 11));
@@ -260,7 +272,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     let failed = 0;
     try {
       const online = !(await data.getManifest());
-      if (online && !visitedOnly && list.some(f => !beenIn(f.code))) {
+      if (!hk && online && !visitedOnly && list.some(f => !beenIn(f.code))) {
         toast('Cartes régionales indisponibles. Réessaie avec du réseau.', true);
         return;
       }
@@ -272,7 +284,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
           const stats = await rpc('stats', { code: f.code, radius: state.radius }, null, [], task.signal);
           if (batch !== task) break;
           target[f.code] = { ...stats, background: !beenIn(f.code), t: Date.now(), px: pxIn(f.code) };
-          if (i % 10 === 9) persistStats();
+          if (hk || i % 10 === 9) persistStats();
           if (online) await new Promise(resolve => setTimeout(resolve, 1500));
         } catch (e) {
           if (task.signal.aborted) break;
@@ -285,7 +297,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
       if (task === batch) {
         batch = null;
         drawConquest();
-        if (failed) toast(`Communes non recalculées : ${failed}. Réessaie avec du réseau.`, true);
+        if (failed) toast(`Zones non recalculées : ${failed}. Réessaie avec du réseau.`, true);
       }
     }
   }
@@ -301,10 +313,11 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     return target[f.code];
   }
   async function tapStats(latlng) {
-    if (!state.fog) return;
+    if (!state.fog && !hk) return;
     let f;
     try { f = await data.communeAt(latlng.lng, latlng.lat); await ensureTouched(); } catch (e) { return; }
     if (!f) return;
+    if (hk) { showTab('commune'); openCommune(f.code); return; }
     const pop = L.popup({ maxWidth: 260, className: 'qpop' }).setLatLng(latlng).setContent(`<b>${esc(f.nom)}</b><br><span class="spin"></span> calcul…`).openOn(map);
     try {
       const e = await quickStats(f), lv = levelFromPct(e.p, beenIn(f.code));

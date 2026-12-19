@@ -1,15 +1,16 @@
+import { regionKey } from './data.js';
 import { ls } from './store.js';
 export function initHistory({ $, esc, levelOf, lvDot, openCommune, state }) {
   function read() {
     try {
-      const list = JSON.parse(ls.get('recents') || '[]');
+      const list = JSON.parse(ls.get(regionKey('recents')) || '[]');
       return list.filter(x => x?.code && x.nom);
     } catch { return []; }
   }
   function addRecent(f) {
     let r = read();
     r = [{ code: f.code, nom: f.nom }, ...r.filter(x => x.code !== f.code)].slice(0, 6);
-    ls.set('recents', JSON.stringify(r)); drawRecents();
+    ls.set(regionKey('recents'), JSON.stringify(r)); drawRecents();
   }
   function drawRecents() {
     let r = read();

@@ -7,6 +7,24 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
   const { setSheet, sheetPeek, sheetOpen, fit } = sheet;
   // ---------------- addresses ----------------
   async function geocode(q, signal) {
+    if (data.isHK) {
+      try {
+        const r = await fetch('https://www.als.gov.hk/lookup?q=' + encodeURIComponent(q) + '&n=6',
+          { headers:{ Accept:'application/json' }, signal });
+        if (!r.ok) return [];
+        const json = await r.json();
+        return (json.SuggestedAddress || []).flatMap(item => {
+          const a = item.Address?.PremisesAddress;
+          const geo = a?.GeospatialInformation?.[0];
+          const en = a?.EngPremisesAddress, zh = a?.ChiPremisesAddress;
+          const coordinates = [+geo?.Longitude, +geo?.Latitude];
+          if (!coordinates.every(Number.isFinite)) return [];
+          const label = [en?.BuildingName, en?.EngStreet?.BuildingNoFrom,
+            en?.EngStreet?.StreetName, zh?.BuildingName, zh?.ChiStreet?.StreetName].filter(Boolean).join(' ');
+          return [{properties:{label:label || q},geometry:{coordinates}}];
+        });
+      } catch { return []; }
+    }
     const c = map.getCenter();
     for (const base of ['https://data.geopf.fr/geocodage/search', 'https://api-adresse.data.gouv.fr/search/']) {
       try {
@@ -20,6 +38,10 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
   function setPoint(which, lonlat, label) {
     cancelChoice();
     clearRoute();
+    if (data.isHK && (lonlat[0] < 113.75 || lonlat[0] > 114.5 || lonlat[1] < 22.1 || lonlat[1] > 22.6)) {
+      toast('Point hors de Hong Kong. Change de région dans Données ou choisis un point sur la carte.', true);
+      return;
+    }
     pts[which] = lonlat;
     $(which === 'from' ? '#fromQ' : '#toQ').value = label || `${lonlat[1].toFixed(5)}, ${lonlat[0].toFixed(5)}`;
     drawMarkers();
@@ -71,7 +93,7 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
       clearRoute();
       drawMarkers();
       const q = inp.value.trim(), token = choice;
-      if (q.length < 3) return;
+      if (q.length < (data.isHK ? 2 : 3)) return;
       addressTimer = setTimeout(async () => {
         search = new AbortController();
         const f = await geocode(q, search.signal);
@@ -121,7 +143,7 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     mode = m;
     for (const [k, sel] of Object.entries(MODES)) { $(sel).classList.toggle('on', k === m); $(sel).setAttribute('aria-checked', k === m); }
     $('#toField').hidden = m !== 'ab'; $('#loopField').hidden = m !== 'loop'; $('#comField').hidden = m !== 'com';
-    if (m === 'com') $('#comName').textContent = state.current?.geom ? state.current.name : 'aucune (choisis-la dans l\'onglet Commune)';
+    if (m === 'com') $('#comName').textContent = state.current?.geom ? state.current.name : 'aucun choix';
     drawMarkers();
   }
   $('#modeAB').onclick = () => setMode('ab'); $('#modeLoop').onclick = () => setMode('loop'); $('#modeCom').onclick = () => setMode('com');
@@ -190,7 +212,7 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     clearRoute();
     const version = routeVersion, out = $('#routeOut');
     if (!state.fog) { out.innerHTML = `<div class="empty"><b>Il manque tes traces.</b> Charge-les dans l'onglet Données.</div>`; return; }
-    if (mode === 'com' && !state.current?.geom) { toast("Choisis d'abord une commune dans l'onglet Commune.", true); return; }
+    if (mode === 'com' && !state.current?.geom) { toast("Choisis d'abord une zone dans le premier onglet.", true); return; }
     if (!pts.from) { toast('Choisis un départ (adresse, GPS, gare ou carte).', true); return; }
     if (mode === 'ab' && !pts.to) { toast('Choisis une arrivée.', true); return; }
     const target = +$('#loopKm').value * 1000, comBudget = +$('#comKm').value * 1000, toStation = $('#comEnd').value === 'station';
@@ -199,7 +221,12 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     else if (mode === 'com') {
       const [s, w, n, e] = state.current.bbox;
       bbox = padBbox([[w, s], [e, n], pts.from], 500);
-      if (distM(bbox[1], bbox[0], bbox[3], bbox[2]) > 22000) { toast('Départ trop loin de la commune : choisis un départ dedans ou à côté.', true); return; }
+      if (data.isHK) {
+        // Bound the routing graph for large island districts by the walking budget.
+        const near = padBbox([pts.from], comBudget / (toStation ? 1 : 2) + 600);
+        bbox = bbox.map((x,i) => i<2 ? Math.max(x,near[i]) : Math.min(x,near[i]));
+      }
+      if (!data.isHK && distM(bbox[1], bbox[0], bbox[3], bbox[2]) > 22000) { toast('Départ trop loin de la commune : choisis un départ dedans ou à côté.', true); return; }
     } else {
       const d = distM(...pts.from, ...pts.to);
       if (d > 15000) { toast('A et B sont à plus de 15 km : découpe le trajet en étapes.', true); return; }

@@ -6,6 +6,10 @@
 import { idbGet, idbSet, idbGetMany, idbEach } from './store.js';
 import { fetchWays, fetchStations, cellsFor, gunzipJSON, decodeTile, tilesFor, geomBbox, inGeometry } from './streets.js';
 
+export let isHK = false;
+export function setRegion(hk) { isHK = hk; }
+export const regionKey = key => isHK ? 'hk:' + key : key;
+
 let BASE = typeof document !== 'undefined' ? document.baseURI : self.location.href;
 export const setBase = u => { BASE = u; };
 const url = p => new URL(p, BASE).href;
@@ -46,6 +50,7 @@ async function refreshManifest() {
   return m;
 }
 export function getManifest() {
+  if (isHK) return Promise.resolve(null);
   if (manifest !== undefined) return Promise.resolve(manifest);
   return manifestP ||= (async () => {
     await migrateTiles();
@@ -142,7 +147,38 @@ async function tileData(key, m, have) {
   }
   return v;
 }
-export async function getWays(bbox, onProg = () => {}) {
+// Only load Hong Kong streets on demand. A district download also serves
+// walks contained in its bounds. Keep paths for routing and count roads separately.
+export async function getWays(bbox, onProg = () => {}, code = null) {
+  if (isHK) {
+    const [s,w,n,e] = bbox;
+    if (s < 22 || n > 22.65 || w < 113.7 || e > 114.55) throw Error('Choisis une zone à Hong Kong.');
+    if (code) {
+      const key = 'hk:network:' + code;
+      return once(key, () => mapLock(key, async () => {
+        const saved = await idbGet(key);
+        if (saved && Date.now() - saved.t < 30 * 864e5) return saved.ways;
+        try {
+          const ways = slimWays(await fetchWays(bbox));
+          if (!ways.length) throw Error('Aucune rue reçue.');
+          await idbSet(key, { ways, t: Date.now() });
+          return ways;
+        } catch (err) {
+          if (saved) return saved.ways;
+          throw err;
+        }
+      }));
+    }
+    const districts = await loadCommunes();
+    for (const f of districts) {
+      const [a,b,c,d] = f.bbox;
+      if (s<a || w<b || n>c || e>d) continue;
+      const saved = await idbGet('hk:network:' + f.code);
+      if (saved) return saved.ways.filter(way => way.geometry.some(p =>
+        p && p.lat>=s-.002 && p.lat<=n+.002 && p.lon>=w-.002 && p.lon<=e+.002));
+    }
+    return getWaysOverpass(bbox, onProg);
+  }
   const m = await getManifest();
   if (!m) return getWaysOverpass(bbox, onProg);
   const keys = regionalTiles(bbox, m);
@@ -220,7 +256,7 @@ export async function loadStations(bbox) {
 // ---- commune limits ----
 // File format (tools/build_communes.py): {"v":1,"date":…,"c":[[code, nom, codePostal, population, polygons]]}
 // polygons = [[ring, …], …], each ring a flat list of integers in 1e-5 degrees, delta-encoded.
-const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+export const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9\u3400-\u9fff]+/g, ' ').trim();
 function decodeCommunes(j) {
   return j.c.map(([code, nom, cp, pop, polys]) => {
     const coordinates = polys.map(rings => rings.map(r => {
@@ -250,6 +286,17 @@ async function communesFromApi() { // only when the published file is missing
 let communesP = null, byCode = null;
 export function loadCommunes() {
   if (communesP) return communesP;
+  if (isHK) {
+    communesP = import('./hk.js').then(m => m.loadDistricts()).then(rows => {
+      const list = rows.map(r => ({
+        ...r, code:r.id, nom:r.name + ' · ' + r.zh, cp:'', pop:0,
+        key:norm(r.name + ' ' + r.zh)
+      }));
+      byCode = new Map(list.map(f => [f.code, f]));
+      return list;
+    }).catch(err => { communesP=null; throw err; });
+    return communesP;
+  }
   const request = (async () => {
     const m = await getManifest();
     const file = m?.communes ? await saved('communes', 'communes.json.gz', m) : null;

@@ -236,9 +236,4 @@ code { font: 12px var(--mono); background: var(--panel); padding: 1px 5px; borde
 #pickHint { z-index: 910; }
 #map.picking { cursor: crosshair; }
 #map.picking .leaflet-marker-icon { pointer-events: none; }
-
-
-.hkRow { display:grid; grid-template-columns:1fr auto; width:100%; gap:4px; padding:13px 0; text-align:left; font:inherit; font-size:14px; cursor:pointer; color:var(--fg); background:none; border:0; border-bottom:1px solid var(--line); }
-.hkRow span { grid-column:1/-1; color:var(--muted); font-size:12px; }
-.hkRow b { color:var(--done); }
-@media (max-width:380px) { .nav button { font-size:10px; min-width:0; } }
+#idfMaps:not([hidden]) { display: contents; }

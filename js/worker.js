@@ -1,7 +1,7 @@
 // Heavy computing, off the main thread so the map never freezes: matching streets with your
 // traces, commune statistics, routes, biggest network, biggest encircled area. Runs in this
 // browser like the rest: the traces it receives come from the page and go nowhere else.
-import { coverage, districtRoads } from './hk.js';
+import { coverage } from './hk.js';
 import { FogMap, WORLD } from './fog.js';
 import { buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
 import { Graph, routesAB, loopSteps, prepareCommune, communeSteps } from './route.js';
@@ -36,7 +36,7 @@ function packLines(net, inside) {
 const idfDepts = () => (idfP ||= fetch(new URL('geo/departements-idf.geojson', appBase))
   .then(r => r.json()).then(g => g.features.map(f => ({ geom: f.geometry, bb: geomBbox(f.geometry) }))).catch(() => (idfP = null)));
 async function idfTag(pts) {
-  const depts = await idfDepts();
+  const depts = data.isHK ? (await data.loadCommunes()).map(f => ({geom:f.geom,bb:f.bbox})) : await idfDepts();
   if (!depts || !pts?.length) return null;
   const inIdf = (lon, lat) => depts.some(d => lat >= d.bb[0] && lat <= d.bb[2] && lon >= d.bb[1] && lon <= d.bb[3] && inGeometry(lon, lat, d.geom));
   const D = 0.002;
@@ -63,16 +63,14 @@ async function compute(steps, signal) {
 
 data.onDataUpdate(() => { touchedCache = null; });
 const api = {
-  hkCoverage(rows) { return coverage(rows, fog); },
-  hkRoads(args) { return districtRoads(args, fog); },
-  init({ base }) { data.setBase(base); appBase = base; },
+  init({ base, hk = false }) { data.setRegion(hk); data.setBase(base); appBase = base; },
   setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,
   useManifest(m) { data.useManifest(m); },
 
   // full analysis of an area: statistics, streets left to finish, and the lines to draw
-  async analyze({ bbox, geom, radius }, prog, signal) {
-    const ways = await data.getWays(bbox, prog);
+  async analyze({ bbox, geom, radius, code }, prog, signal) {
+    const ways = await data.getWays(bbox, prog, code);
     signal.throwIfAborted();
     const net = buildNetwork(ways, fog, { radius });
     const inside = geom ? Uint8Array.from(net.segs, midIn(net, geom)) : null;
@@ -92,7 +90,7 @@ const api = {
     const f = await data.communeByCode(code);
     if (!f) throw new Error('Commune inconnue.');
     signal.throwIfAborted();
-    const ways = await data.getWays(f.bbox);
+    const ways = await data.getWays(f.bbox, undefined, code);
     signal.throwIfAborted();
     const net = buildNetwork(ways, fog, { radius });
     return { ...pctOf(summarize(net, midIn(net, f.geom))), version: f.older ? 'older' : ways.mapVersion || 'overpass' };
@@ -102,6 +100,7 @@ const api = {
   async touched() {
     if (touchedCache) return touchedCache;
     const feats = await data.loadCommunes();
+    if (data.isHK) return (touchedCache = coverage(feats, fog));
     const cell = 0.02, grid = new Map(), counts = {};
     // 180° / 0.02° = 9,000 possible latitude cells, so this key is unique.
     const gridKey = (x, y) => x * 16384 + y;

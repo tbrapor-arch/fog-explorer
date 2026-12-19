@@ -78,7 +78,7 @@ if (typeof document !== 'undefined') migratePreferences();
 export async function wipeAll() {
   // GitHub Pages apps share Web Storage. Only the IndexedDB store is private to this app.
   await tx('readwrite', s => s.clear());
-  for (const k of preferences) localStorage.removeItem(prefix + k);
+  for (const k of [...preferences, 'region', 'hk:lastCommune', 'hk:recents']) localStorage.removeItem(prefix + k);
   for (const k of ['dbx_verifier', 'dbx_state']) sessionStorage.removeItem(k);
 }
 export const ls = {
