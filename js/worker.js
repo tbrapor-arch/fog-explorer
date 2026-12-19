@@ -1,6 +1,7 @@
 // Heavy computing, off the main thread so the map never freezes: matching streets with your
 // traces, commune statistics, routes, biggest network, biggest encircled area. Runs in this
 // browser like the rest: the traces it receives come from the page and go nowhere else.
+import { coverage, districtRoads } from './hk.js';
 import { FogMap, WORLD } from './fog.js';
 import { buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
 import { Graph, routesAB, loopSteps, prepareCommune, communeSteps } from './route.js';
@@ -62,6 +63,8 @@ async function compute(steps, signal) {
 
 data.onDataUpdate(() => { touchedCache = null; });
 const api = {
+  hkCoverage(rows) { return coverage(rows, fog); },
+  hkRoads(args) { return districtRoads(args, fog); },
   init({ base }) { data.setBase(base); appBase = base; },
   setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,

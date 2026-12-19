@@ -12,19 +12,22 @@ const ROADS = 'primary|primary_link|secondary|secondary_link|tertiary|tertiary_l
 const PATHS = 'footway|path|steps|track|cycleway|bridleway';
 export const PATH_TYPES = new Set(PATHS.split('|'));
 
-export function overpassQuery([s, w, n, e]) {
+export function overpassQuery([s, w, n, e], roadsOnly = false) {
   const bb = `${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)}`;
   return `[out:json][timeout:90];
-way["highway"~"^(${ROADS}|${PATHS})$"]["access"!~"^(private|no)$"]["foot"!~"^(no|private)$"]["service"!~"^(parking_aisle|driveway|drive-through|emergency_access)$"]["footway"!~"^(sidewalk|crossing)$"]["area"!="yes"](${bb});
+way["highway"~"^(${roadsOnly ? ROADS : ROADS + '|' + PATHS})$"]["access"!~"^(private|no)$"]["foot"!~"^(no|private)$"]["service"!~"^(parking_aisle|driveway|drive-through|emergency_access)$"]["footway"!~"^(sidewalk|crossing)$"]["area"!="yes"](${bb});
 out body geom qt;`;
 }
 
 // Asks the main server; if it hasn't answered after 7 s, also asks a mirror and keeps the first answer.
-export async function fetchWays(bbox) {
-  const body = 'data=' + encodeURIComponent(overpassQuery(bbox));
+export async function fetchWays(bbox, roadsOnly = false) {
+  const body = 'data=' + encodeURIComponent(overpassQuery(bbox, roadsOnly));
   const ask = url => fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
     .then(r => { if (!r.ok) throw new Error('Overpass ' + r.status); return r.json(); })
-    .then(j => j.elements.filter(e => e.type === 'way' && e.geometry && e.nodes));
+    .then(j => {
+      if (j.remark) throw new Error(j.remark);
+      return j.elements.filter(e => e.type === 'way' && e.geometry && e.nodes);
+    });
   // Keep the timer outside the executor: the promise does not exist until
   // its executor has returned. Do not start more mirrors after a success.
   let timer, finished = false;

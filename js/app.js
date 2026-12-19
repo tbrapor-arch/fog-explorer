@@ -1,3 +1,4 @@
+import { initHK } from './hk.js';
 import { paintFog } from './paintFog.js';
 import { initOffline } from './offline.js';
 import { initWorker } from './initWorker.js';
@@ -89,13 +90,14 @@ async function setFog(f, meta, cache) {
   // FogMap shares its bytes with IndexedDB's returned object and needs them.
   await rpc('setFog', ser, null, [ser.keys.buffer, ser.data.buffer]);
   fogLayer.redraw(); fogStatus();
+  if (curTab === 'hk') hk.open();
   if (current) analyze(current, false);
   if (conquest.active) showConquest();
 }
 
 // tabs. Each tab shows only its own layers on the map, with its own legend and its own headline.
 let curTab = 'commune';
-const legendFor = {}, heads = { commune: ['Commune', ''], route: ['Itinéraire', ''], idf: ['Île-de-France', ''], data: ['Données et réglages', ''] };
+const legendFor = {}, heads = { hk: ['Hong Kong',''],  commune: ['Commune', ''], route: ['Itinéraire', ''], idf: ['Île-de-France', ''], data: ['Données et réglages', ''] };
 function setHead(tab, title, sub = '') { heads[tab] = [title, sub]; if (tab === curTab) { $('#hTitle').textContent = title; $('#hSub').textContent = sub; } }
 function setLegend(tab, html) { if (html !== undefined) legendFor[tab] = html; if (tab !== curTab) return; const h = legendFor[curTab]; $('#legend').hidden = !h; if (h) $('#legend').innerHTML = h; }
 function tabLayers() {
@@ -119,6 +121,7 @@ function tabLayers() {
 let offlineReady = false;
 function selectTab(t) {
   if (curTab === 'route' && t !== curTab) cancelChoice();
+  if (curTab === 'hk' && t !== 'hk') hk.leave();
   curTab = t;
   $$('.nav button').forEach(x => x.setAttribute('aria-selected', x.dataset.tab === t));
   $$('.pane').forEach(p => (p.hidden = p.dataset.pane !== t));
@@ -130,6 +133,7 @@ function selectTab(t) {
     initOffline({ data, $, toast, locate, padBbox });
     offlineReady = true;
   }
+  if (t === 'hk') hk.open();
   if (t === 'idf' && fog && !conquest.active) showConquest();
 }
 const showTab = t => { selectTab(t); sheetOpen(); };
@@ -357,7 +361,8 @@ const ui = { $, $$, css, esc, pct, phone, toast, setHead, setLegend, rpc, map, s
 const conquest = initConquest({ ui, state, showTab, selectTab, tabLayers, openCommune });
 const { conquestLayer, conqRenderer, showConquest, drawConquest, tapStats, levelOf,
   lvDot, levelFromPct, LEVELS, LEVEL_MIN, savePct, pctsReady } = conquest;
-const routing = initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapStats, progTxt });
+const hk = initHK(ui, state, showTab);
+const routing = initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapStats: p => curTab !== 'hk' && tapStats(p), progTxt });
 const { clearRoute, setMode, cancelChoice, padBbox } = routing;
 const { addRecent, drawRecents } = initHistory({ $, esc, levelOf, lvDot, openCommune, state });
 const sync = initSync({ $, state, chip, toast, fogStatus, setFog, startCommune, esc });
