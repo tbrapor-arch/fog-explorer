@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://tile.openstreetmap.org https://*.tile.openstreetmap.fr; connect-src 'self' https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee https://maps.mail.ru https://geo.api.gouv.fr https://data.geopf.fr https://api-adresse.data.gouv.fr https://api.dropboxapi.com https://content.dropboxapi.com; worker-src 'self' blob:; base-uri 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com https://tile.openstreetmap.org https://*.tile.openstreetmap.fr; connect-src 'self' https://raw.githubusercontent.com/southparkstan123/hong-kong-geojson/ https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee https://maps.mail.ru https://geo.api.gouv.fr https://data.geopf.fr https://api-adresse.data.gouv.fr https://api.dropboxapi.com https://content.dropboxapi.com; worker-src 'self' blob:; base-uri 'none'; object-src 'none'">
 <meta name="referrer" content="strict-origin">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#f4efe4">
@@ -108,6 +108,7 @@
     <div id="routeOut"></div>
   </div>
 
+  <div class="pane" data-pane="hk" id="hkPanel" hidden></div>
   <!-- IDF -->
   <div class="pane" data-pane="idf" hidden>
     <h3>Mes communes</h3>
@@ -184,7 +185,9 @@
   <button role="tab" data-tab="route">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="18.5" r="2.2" fill="none"/><circle cx="18" cy="5.5" r="2.2" fill="none"/><path fill="none" d="M8.2 18.5H15a3.5 3.5 0 000-7H9a3.5 3.5 0 010-7h6.8"/></svg><span>Itinéraire</span></button>
   <button role="tab" data-tab="idf">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" d="M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2z"/><path d="M9 4.5v13M15 6.5v13"/></svg><span>Île-de-France</span></button>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" d="M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2z"/><path d="M9 4.5v13M15 6.5v13"/></svg><span>IDF</span></button>
+  <button role="tab" data-tab="hk" aria-label="Hong Kong">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 19h20M4 19V9h5v10M9 10l5-7v16M17 19V8l3 3v8"/></svg><span>Hong Kong</span></button>
   <button role="tab" data-tab="data">
     <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7.5" ry="3" fill="none"/><path fill="none" d="M4.5 6v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6M4.5 12v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/></svg><span>Données</span></button>
 </nav>
