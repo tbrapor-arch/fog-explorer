@@ -2,6 +2,22 @@ import { idbGet, idbSet, ls } from './store.js';
 import * as data from './data.js';
 import { km } from './streets.js';
 
+function roadSummary(features, stats, stale) {
+  let total = 0, done = 0, missing = 0;
+  for (const { code } of features) {
+    const e = stats[code];
+    if (!e || stale(code)) { missing++; continue; }
+    total += e.km;
+    done += e.km * e.p;
+  }
+  const percent = total ? done * 100 / total : 0;
+  const label = missing ? 'partiel' : !total ? '—' :
+    percent > 0 && percent < 0.1 ? '&lt; 0,1 %' :
+    percent > 99.9 && percent < 100 ? '&gt; 99,9 %' :
+    percent.toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' %';
+  return { total, missing, percent, label, distance: missing === features.length ? '—' : km(done) };
+}
+
 export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCommune }) {
   const { $, $$, css, esc, toast, setHead, setLegend, rpc, map, sheet } = ui;
   const { fit, sheetPeek } = sheet;
@@ -108,14 +124,25 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     }
     borderLayer?.bringToFront();
     const tot = feats.length, vis = feats.filter(f => visited(f.code)).length;
-    const unknown = feats.filter(f => isStale(f.code)).length;
+    const pending = feats.filter(f => beenIn(f.code) && isStale(f.code)).length;
+    const roads = roadSummary(feats, pcts, isStale);
+    const region = conqDept === 'all';
+    if (region) {
+      for (const code of Object.keys(per)) {
+        per[code].roads = roadSummary(feats.filter(f => deptOf(f.code) === code), pcts, isStale);
+      }
+    }
     const place = conqDept === 'all' ? 'en Île-de-France' : (conqDept === '75' ? 'à Paris' : 'en ' + DEPTS[conqDept]);
     const plur = vis > 1 ? 's' : '';
     setHead('idf', conqDept === 'all' ? 'Île-de-France' : DEPTS[conqDept], `${vis} commune${plur} sur ${tot}`);
     $('#conquest').innerHTML = `
+      ${region ? '' : '<button id="backIdf" class="btn small">← Île-de-France</button>'}
       <div class="stat">
         <div class="big">${vis}<small>commune${plur} visitée${plur} sur ${tot} ${place}</small></div>
         <div class="bar"><i style="width:${tot ? 100 * vis / tot : 0}%"></i></div>
+      </div>
+      <div class="row">
+        <span class="muted small">Rues parcourues · ${roads.distance} ${roads.missing ? '· partiel (' + (tot - roads.missing) + '/' + tot + ' communes)' : 'sur ' + km(roads.total) + ' · ' + roads.label}</span>
       </div>
       <div class="row">
         <select id="conqDept" class="grow" aria-label="Zone">
@@ -130,19 +157,29 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
       ${conqView === 'levels' ? `<div class="levels">${LEVELS.map((l, i) => `<div><b>${n[i]}</b><span><i style="background:${cols[i]}"></i>${l}s</span></div>`).join('')}</div>
       <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise 50–90 %, finie ≥ 90 %.</p>` : ''}
       ${conqDept === 'all' ? `<ul class="list" id="deptList">${Object.entries(DEPTS).map(([c, nm]) => { const st = per[c] || { n: 0, v: 0 }; return `
-        <li data-d="${c}"><span class="n">${c} · ${esc(nm)}</span><span class="v">${st.v}/${st.n}</span>
-        <span class="s"><span class="bar"><i style="width:${st.n ? 100 * st.v / st.n : 0}%"></i></span></span></li>`; }).join('')}</ul>` : ''}
+        <li data-d="${c}"><span class="n">${c} · ${esc(nm)}</span><span class="v">${st.roads?.label || '—'}</span>
+        <span class="s">${st.v}/${st.n} communes · ${st.roads?.distance || '—'} de rues
+        ${st.roads && !st.roads.missing ? `<span class="bar"><i style="width:${st.roads.percent}%"></i></span>` : ''}</span></li>`; }).join('')}</ul>` : ''}
       <div class="row wrap">
-        ${unknown ? `<button id="conquestCalc" class="btn small primary">Mettre à jour ${unknown} commune${unknown > 1 ? 's' : ''} à recalculer</button>` : '<span class="muted small">Tous les pourcentages sont à jour.</span>'}
+        ${pending && pending < roads.missing && !batch ? `<button id="visitedCalc" class="btn small">Actualiser les communes visitées (${pending})</button>` : ''}
+        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Calculer les rues · ${roads.missing} commune${roads.missing > 1 ? 's' : ''}</button>` : ''}
       </div>
+      ${roads.missing ? '<p class="muted small">Le calcul inclut les communes vierges et peut télécharger des cartes. Reprise possible après arrêt.</p>' : ''}
       <p id="conquestProg" class="muted small" hidden></p>`;
     if (!state.areaOn) setLegend('idf', conqView === 'visit'
       ? `<span><i class="sq" style="background:${cVis}"></i>visitée</span><span><i class="sq" style="background:${cNo}"></i>pas encore</span>`
       : LEVELS.slice(1).map((l, i) => `<span><i class="sq" style="background:${cols[i + 1]}"></i>${l.toLowerCase()}</span>`).join(''));
     $('#conqDept').onchange = e => { stop(); conqDept = e.target.value; ls.set('conqDept', conqDept); drawConquest(true); };
+    if (!region) $('#backIdf').onclick = () => {
+      stop();
+      conqDept = 'all';
+      ls.set('conqDept', conqDept);
+      drawConquest(true);
+    };
     $('#cvVisit').onclick = () => { conqView = 'visit'; ls.set('conqView', conqView); drawConquest(); };
     $('#cvLevels').onclick = () => { conqView = 'levels'; ls.set('conqView', conqView); drawConquest(); };
     $$('#deptList li').forEach(li => li.onclick = () => { stop(); conqDept = li.dataset.d; ls.set('conqDept', conqDept); drawConquest(true); });
+    if ($('#visitedCalc')) $('#visitedCalc').onclick = () => calcAll(true);
     const btn = $('#conquestCalc');
     if (btn) {
       btn.onclick = () => batch ? stop() : calcAll();
@@ -155,7 +192,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   let tableAll = false, tableQ = '';
   const fmtDay = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: '2-digit' });
   function drawComTable(feats) {
-    const rows = feats.filter(f => (tableAll || levelOf(f.code) > 0 || pcts[f.code]) && (!tableQ || f.key.includes(tableQ)))
+    const rows = feats.filter(f => (tableAll || levelOf(f.code) > 0 || (pcts[f.code] && !pcts[f.code].background)) && (!tableQ || f.key.includes(tableQ)))
       .map(f => ({ f, p: pcts[f.code], lv: levelOf(f.code) }))
       .sort((a, b) => (b.p?.p ?? -1) - (a.p?.p ?? -1) || a.f.nom.localeCompare(b.f.nom));
     const stale = r => r.p && isStale(r.f.code);
@@ -214,14 +251,19 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     if (clear) persistStats();
     else touched = touchedP = null;
   }
-  async function calcAll() {
+  async function calcAll(visitedOnly = false) {
     const target = pcts;
-    const list = tableFeats.filter(f => isStale(f.code));
+    const list = tableFeats.filter(f => (!visitedOnly || beenIn(f.code)) && (!target[f.code] || isStale(f.code)))
+      .sort((a, b) => Number(beenIn(b.code)) - Number(beenIn(a.code)));
     const task = batch = new AbortController();
-    $('#conquestCalc').textContent = 'Arrêter';
+    drawConquest();
     let failed = 0;
     try {
       const online = !(await data.getManifest());
+      if (online && !visitedOnly && list.some(f => !beenIn(f.code))) {
+        toast('Cartes régionales indisponibles. Réessaie avec du réseau.', true);
+        return;
+      }
       for (let i = 0; i < list.length && batch === task; i++) {
         const f = list[i], prog = $('#conquestProg');
         prog.hidden = false;
@@ -229,7 +271,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
         try {
           const stats = await rpc('stats', { code: f.code, radius: state.radius }, null, [], task.signal);
           if (batch !== task) break;
-          target[f.code] = { ...stats, t: Date.now(), px: pxIn(f.code) };
+          target[f.code] = { ...stats, background: !beenIn(f.code), t: Date.now(), px: pxIn(f.code) };
           if (i % 10 === 9) persistStats();
           if (online) await new Promise(resolve => setTimeout(resolve, 1500));
         } catch (e) {
