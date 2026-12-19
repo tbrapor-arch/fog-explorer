@@ -163,7 +163,11 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     b.classList.add('picking');
     const useCommune = which === 'from' && state.current?.geom && !pts.from;
     const center = map.getCenter();
-    const ref = pts[which] || [center.lng, center.lat];
+    // The panel offsets the map centre during fitBounds. Anchor nearby
+    // arrival searches on the departure until the user pans farther away.
+    const nearStart = which === 'to' && pts.from &&
+      distM(...pts.from, center.lng, center.lat) < 1500;
+    const ref = pts[which] || (nearStart ? pts.from : [center.lng, center.lat]);
     const bbox = useCommune ? padBbox([[state.current.bbox[1], state.current.bbox[0]], [state.current.bbox[3], state.current.bbox[2]]], 800) : padBbox([ref], 2500);
     ul.innerHTML = '<li class="muted"><span class="spin"></span> Recherche des gares…</li>';
     showChoices(ul);
