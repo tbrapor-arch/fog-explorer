@@ -35,6 +35,8 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     return [];
   }
   const pts = { from: null, to: null };
+  let panned = false;
+  map.on('dragstart', () => { panned = true; });
   function setPoint(which, lonlat, label) {
     cancelChoice();
     clearRoute();
@@ -42,6 +44,7 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
       toast('Point hors de Hong Kong. Change de région dans Données ou choisis un point sur la carte.', true);
       return;
     }
+    panned = false;
     pts[which] = lonlat;
     $(which === 'from' ? '#fromQ' : '#toQ').value = label || `${lonlat[1].toFixed(5)}, ${lonlat[0].toFixed(5)}`;
     drawMarkers();
@@ -165,8 +168,7 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     const center = map.getCenter();
     // The panel offsets the map centre during fitBounds. Anchor nearby
     // arrival searches on the departure until the user pans farther away.
-    const nearStart = which === 'to' && pts.from &&
-      distM(...pts.from, center.lng, center.lat) < 1500;
+    const nearStart = which === 'to' && pts.from && !panned;
     const ref = pts[which] || (nearStart ? pts.from : [center.lng, center.lat]);
     const bbox = useCommune ? padBbox([[state.current.bbox[1], state.current.bbox[0]], [state.current.bbox[3], state.current.bbox[2]]], 800) : padBbox([ref], 2500);
     ul.innerHTML = '<li class="muted"><span class="spin"></span> Recherche des gares…</li>';
