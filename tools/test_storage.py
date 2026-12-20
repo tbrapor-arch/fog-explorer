@@ -127,6 +127,51 @@ def filtered_stats(page):
     assert page.evaluate("window.cancelled && jobs") == ["94076"]
 
 
+
+def journal_import(page):
+    import math
+    page.context.route("https://**", lambda r: r.abort())
+    polygon = [[[235000, 4885000, 1000, 0, 0, 1000, -1000, 0, 0, -1000]]]
+    communes = [["75101", "Paris 1er", "75001", 0, polygon]]
+    manifest = dict(date="2026-01-01", ways=1, bytes=20, tileLat=1, tileLon=1, tiles={"2_48": 20},
+                    communes=dict(date="2026-01-01", n=1))
+    tile = {"h":["residential"], "n":[], "w":[[1,0,-1,0,[1,1],[235200,4885600,30,0]]]}
+    page.context.route("**/data/manifest.json", lambda r: r.fulfill(json=manifest))
+    page.context.route("**/data/communes.json.gz", lambda r: r.fulfill(body=gzip.compress(json.dumps(dict(c=communes)).encode())))
+    page.context.route("**/data/t/2_48.json.gz", lambda r: r.fulfill(body=gzip.compress(json.dumps(tile).encode())))
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.set_default_timeout(8000)
+    page.locator("#fileIn").set_input_files(snapshot())
+    expect(page.locator("#dataStatus")).to_contain_text("test.fwss")
+    x = int((2.352 + 180)/360 * 2**22)
+    y = int((1 - math.asinh(math.tan(math.radians(48.856)))/math.pi) * 2**21)
+    tile_id = (y // 8192)*512 + x // 8192
+    suffix = ''.join('olhwjsktri'[int(i)] for i in str(tile_id))
+    data = bytearray(32768 + 515)
+    data[2*((y//64%128)*128 + x//64%128)] = 1
+    data[32768:32768+512] = bytes([255])*512
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("Model/*/abcd"+suffix+"ee", zlib.compress(data))
+    second = dict(name="new.fwss", mimeType="application/zip", buffer=buf.getvalue())
+    page.locator("#fileIn").set_input_files(second)
+    expect(page.locator("#journalDialog")).to_be_visible()
+    expect(page.locator(".jourTown")).to_contain_text("Paris 1er")
+    expect(page.locator(".jourGroup > .jourLine")).to_contain_text("→ 100 %")
+    page.wait_for_function("async () => (await (await import('./js/store.js')).idbGet('journal'))?.[0]?.retry === false")
+    page.locator("#journalClose").click()
+    page.reload()
+    page.locator('[data-tab="data"]').click()
+    page.locator("#journalOpen").click()
+    page.locator(".jourItem").first.click()
+    expect(page.locator(".jourTown")).to_contain_text("→ 100 %")
+    page.locator("#journalClose").click()
+    page.locator("#fileIn").set_input_files(second)
+    page.wait_for_function("() => !document.querySelector('#fileIn').disabled")
+    expect(page.locator("#journalDialog")).not_to_be_visible()
+    page.close()
+
+
 if __name__ == "__main__":
     handler = partial(SimpleHTTPRequestHandler, directory=str(Path(__file__).resolve().parents[1]))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
@@ -136,5 +181,7 @@ if __name__ == "__main__":
             check(browser.new_page(viewport=dict(width=width, height=850), service_workers="block"))
             print(f"OK ({width}px)")
         filtered_stats(browser.new_page(service_workers="block"))
+        journal_import(browser.new_page(viewport=dict(width=390, height=850), service_workers="block"))
         browser.close()
         server.shutdown()
+

@@ -41,8 +41,14 @@ export const idbEach = (prefix, fn) => tx('readwrite', s => {
 }).catch(() => undefined);
 export async function closeDb() { if (dbp) { try { (await dbp).close(); } catch (e) {} dbp = null; } }
 // A Dropbox revision is valid only for the traces committed alongside it.
-export const saveTraces = (snapshot, cache) => tx('readwrite', s => {
+export const saveTraces = (snapshot, cache, job) => tx('readwrite', s => {
   s.put(snapshot, 'fog');
+  if (job) {
+    s.put(job, 'journalPending');
+    const req=s.get('journal');
+    req.onsuccess=()=>s.put([{id:job.id,date:job.date,hk:job.hk,retry:true,
+      message:'Calcul interrompu avant la fin du bilan.'},...(req.result||[])], 'journal');
+  }
   if (cache) s.put(cache, 'dbxCache');
   else s.delete('dbxCache');
 });
@@ -86,3 +92,21 @@ export const ls = {
   set(k, v) { try { localStorage.setItem(prefix + k, v); } catch (e) {} },
   del(k) { try { localStorage.removeItem(prefix + k); } catch (e) {} },
 };
+
+// A delayed result must never delete a newer import's recovery data.
+export function saveReport(entry) {
+  return tx('readwrite', s => {
+    const req=s.get('journal');
+    req.onsuccess=()=>{
+      const list=req.result||[];
+      const i=list.findIndex(r=>r.id===entry.id);
+      if (i<0) return;
+      list[i]=entry;
+      s.put(list,'journal');
+      if (!entry.retry) {
+        const pending=s.get('journalPending');
+        pending.onsuccess=()=>{ if (pending.result?.id===entry.id) s.delete('journalPending'); };
+      }
+    };
+  });
+}

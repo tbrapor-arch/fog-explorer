@@ -1,3 +1,4 @@
+import { changes, initJournal } from './journal.js';
 import { paintFog } from './paintFog.js';
 import { initOffline } from './offline.js';
 import { initWorker } from './initWorker.js';
@@ -113,15 +114,21 @@ function fogStatus(meta = fogMeta) {
   $('#dataStatus').textContent = `${fog.countPixels().toLocaleString('fr-FR')} pixels explorés (≈ ${(fog.countPixels() * 40 / 1e6).toFixed(1)} km²) · source : ${meta?.source || '?'}${d ? ' · ' + d : ''}`;
 }
 async function setFog(f, meta, cache) {
+  const diff = changes(fog,f);
+  const id = diff.length ? crypto.randomUUID() : fogMeta?.journalId;
+  const job = diff.length ? {id,prev:fogMeta?.journalId,date:Date.now(),radius,hk,diff} : null;
+  meta = {...meta,journalId:id};
   const ser = f.serialize();
-  try { await saveTraces({ ...ser, meta }, cache); }
+  try { await saveTraces({ ...ser, meta }, cache, job); }
   catch { throw new Error("Impossible d’enregistrer les traces. Vérifie l’espace disponible sur cet appareil."); }
+  if (job) journal.stop();
   clearRoute();
   fog = f; fogMeta = meta; conquest.reset(false); netRes = null; areaRes = null;
   // Only this fresh serialization can be detached. On startup the displayed
   // FogMap shares its bytes with IndexedDB's returned object and needs them.
   await rpc('setFog', ser, null, [ser.keys.buffer, ser.data.buffer]);
   fogLayer.redraw(); fogStatus();
+  if (job) journal.run(job);
   if (current) analyze(current, false);
   if (conquest.active) showConquest();
 }
@@ -393,6 +400,7 @@ const { conquestLayer, conqRenderer, showConquest, drawConquest, tapStats, level
 const routing = initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapStats, progTxt });
 const { clearRoute, setMode, cancelChoice, padBbox } = routing;
 const { addRecent, drawRecents } = initHistory({ $, esc, levelOf, lvDot, openCommune, state });
+const journal = initJournal(ui,state,conquest,hk);
 const sync = initSync({ $, state, chip, toast, fogStatus, setFog, startCommune, esc });
 const { dbxUi, syncDropbox } = sync;
 data.onDataUpdate(async m => {
@@ -425,6 +433,7 @@ $('#wipeNo').onclick = () => ($('#wipeConfirm').hidden = true);
 $('#wipeYes').onclick = async () => {
   if (sync.importing || wiping) return;
   wiping = true;
+  journal.stop();
   conquest.stop();
   stopWatch();
   try {
@@ -458,6 +467,7 @@ function startCommune() {
   }
   fogStatus();
   await pctsReady;
+  if (fog) journal.resume(true);
   if (hk && conquest.active) { conquest.reset(false); showConquest(); }
   if (redirected) await syncDropbox();
   else if (dbx.isConnected() && ls.get('dbx_auto') !== '0' && !new URLSearchParams(location.search).has('nosync')) syncDropbox();

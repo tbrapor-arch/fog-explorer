@@ -1,6 +1,7 @@
 // Heavy computing, off the main thread so the map never freezes: matching streets with your
 // traces, commune statistics, routes, biggest network, biggest encircled area. Runs in this
 // browser like the rest: the traces it receives come from the page and go nowhere else.
+import { compareImport } from './journal.js';
 import { coverage } from './hk.js';
 import { FogMap, WORLD } from './fog.js';
 import { buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
@@ -63,6 +64,7 @@ async function compute(steps, signal) {
 
 data.onDataUpdate(() => { touchedCache = null; });
 const api = {
+  journal(job,prog,signal) { return compareImport(job,fog,data,prog,signal); },
   init({ base, hk = false }) { data.setRegion(hk); data.setBase(base); appBase = base; },
   setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,

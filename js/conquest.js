@@ -203,14 +203,13 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   let tableAll = hk, tableQ = '';
   const fmtDay = t => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: '2-digit' });
   function drawComTable(feats) {
-    const explored = hk ? feats.reduce((sum,f)=>sum+(pxIn(f.code)||0),0) : 0;
     const rows = feats.filter(f => (tableAll || levelOf(f.code) > 0 || (pcts[f.code] && !pcts[f.code].background)) && (!tableQ || f.key.includes(tableQ)))
       .map(f => ({ f, p: pcts[f.code], lv: levelOf(f.code) }))
       .sort((a, b) => (b.p?.p ?? -1) - (a.p?.p ?? -1) || (hk ? (pxIn(b.f.code)||0)-(pxIn(a.f.code)||0) : 0) || a.f.nom.localeCompare(b.f.nom));
     const stale = r => r.p && isStale(r.f.code);
     const list = () => `${rows.slice(0, 400).map(r => `
         <li data-code="${r.f.code}"><span class="n">${lvDot(r.lv)}${esc(r.f.nom)}</span><span class="v">${r.p ? (hk ? (100*r.p.p).toLocaleString('fr-FR',{maximumFractionDigits:2}) : Math.round(r.p.p * 100)) + ' %' : '—'}</span>
-        <span class="s">${hk && r.p ? km(r.p.p*r.p.km) + " sur " + km(r.p.km) + " de rues<br>" : ""}${hk ? `${areaText(pxIn(r.f.code)||0)} km² · ${share(pxIn(r.f.code)||0,r.f.area)} du district · ${share(pxIn(r.f.code)||0,explored)} de ton exploration<br>` : ''}${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
+        <span class="s">${hk && r.p ? km(r.p.p*r.p.km) + " sur " + km(r.p.km) + " de rues<br>" : ""}${hk ? `${areaText(pxIn(r.f.code)||0)} km² · ${share(pxIn(r.f.code)||0,r.f.area)} du district<br>` : ''}${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
     if (!$('#tableQ')) {
       $('#comTable').innerHTML = `
         <div class="row"><input id="tableQ" type="search" placeholder="Filtrer les ${noun}s" autocomplete="off">
@@ -330,7 +329,18 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
       if (conquestOn) drawConquest();
     } catch (err) { pop.setContent(`<b>${esc(f.nom)}</b><br>${esc(err.message)}`); }
   }
-  return { conquestLayer, conqRenderer, showConquest, drawConquest, tapStats, levelOf,
+  async function applyJournal(rows,version,id) {
+    const target=pcts;
+    await ensureTouched();
+    if (target!==pcts || state.wiping || state.fogMeta?.journalId!==id || data.mapVersion()!==version) return;
+    for (const r of Object.values(rows)) {
+      pcts[r.code]={version,km:r.total,p:r.total?r.done/r.total:0,fin:r.fin,n:r.n,
+        t:Date.now(),px:pxIn(r.code),background:!beenIn(r.code)};
+    }
+    await persistStats();
+    if (conquestOn && !state.wiping) drawConquest();
+  }
+  return { applyJournal, conquestLayer, conqRenderer, showConquest, drawConquest, tapStats, levelOf,
     lvDot, levelFromPct, LEVELS, LEVEL_MIN, savePct, pctsReady, stop, reset,
     stat: code => pcts[code], get active() { return conquestOn; }, get features() { return idfFeats; } };
 }
