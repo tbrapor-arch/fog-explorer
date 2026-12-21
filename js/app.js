@@ -179,6 +179,7 @@ $$('.nav button').forEach(b => b.onclick = () => { if (curTab === b.dataset.tab 
 let current = null; // { name, code?, geom?, bbox }
 let anaTok = 0, analysis;
 const progTxt = (what, d, t) => t > 1 && d < t ? `${what} : ${d}/${t}…` : `${what}…`;
+let greenRoads = false, greenPaths = false;
 const legendStreets = $('#legend').innerHTML;
 const roadsOnly = $('#legend').cloneNode(true);
 roadsOnly.querySelector('.sw.path').closest('span').remove();
@@ -188,7 +189,9 @@ showPaths.checked = ls.get('showPaths') !== '0';
 function updatePaths() {
   if (showPaths.checked) streetsLayer.addLayer(pathLayer);
   else streetsLayer.removeLayer(pathLayer);
-  setLegend('commune', showPaths.checked ? legendStreets : roadsOnly.innerHTML);
+  const green = greenRoads || (showPaths.checked && greenPaths);
+  setLegend('commune', (showPaths.checked ? legendStreets : roadsOnly.innerHTML) +
+    (green ? '<span><i class="sw" style="border-color:#8bcf72"></i>cimetière</span>' : ''));
 }
 showPaths.onchange = () => {
   ls.set('showPaths', showPaths.checked ? '1' : '0');
@@ -199,6 +202,11 @@ function drawStreets(lines) {
   streetsLayer.clearLayers();
   pathLayer.clearLayers();
   const cNew = css('--new'), cDone = css('--done'), o = { interactive: false, smoothFactor: 0.3, lineCap: 'butt' };
+  greenRoads = !!lines.green.length;
+  greenPaths = !!lines.greenPath.length;
+  const green = { ...o, color: '#8bcf72', weight: 3.5, opacity: .98 };
+  if (greenRoads) L.polyline(lines.green, green).addTo(streetsLayer);
+  if (greenPaths) L.polyline(lines.greenPath, { ...green, weight: 2.5, dashArray: '5 5' }).addTo(pathLayer);
   if (lines.done.length) L.polyline(lines.done, { ...o, color: cDone, weight: 3.5, opacity: .95 }).addTo(streetsLayer);
   if (lines.donePath.length) L.polyline(lines.donePath, { ...o, color: cDone, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(pathLayer);
   if (lines.path.length) L.polyline(lines.path, { ...o, color: cNew, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(pathLayer);
@@ -250,6 +258,7 @@ function renderStats(area, r) {
       ${[2, 3, 4, 5].map(i => `<span class="tick" style="left:${LEVEL_MIN[i] * 100}%"></span><span class="lab${i === lv ? ' on' : ''}" style="left:${LEVEL_MIN[i] * 100}%">${LEVELS[i]}</span>`).join('')}
     </div>
     ${next}
+    ${r.cemeteryRoads || r.cemeteryPaths ? `<p class="muted small">Allées de cimetières hors calcul · ${[r.cemeteryRoads ? km(r.cemeteryRoads)+' de rues' : '', r.cemeteryPaths ? km(r.cemeteryPaths)+' de chemins' : ''].filter(Boolean).join(' et ')}. Le vert clair indique les portions inexplorées.</p>` : ''}
     ${rd.total ? `<details class="todo"><summary>Comparer avec l’ancien calcul</summary>
       <p class="muted small">Sur les mêmes traces · ${percentText(r.formerDone/rd.total)} % → ${P} %<br>
       ${km(r.formerDone)} avec les anciens seuils · ${km(rd.done)} au prorata</p></details>` : ''}

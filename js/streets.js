@@ -69,7 +69,7 @@ export async function gunzipJSON(bytes) {
 // tile JSON -> Overpass-like ways, keeping only ways with a node inside bbox
 export function decodeTile(t, bbox) {
   const [s, w, n, e] = bbox, out = [];
-  for (const [id, h, ni, width, ids, cs] of t.w) {
+  for (const [id, h, ni, width, ids, cs, cemetery] of t.w) {
     const nodes = new Array(ids.length), geometry = new Array(ids.length);
     let pid = 0, x = 0, y = 0, inside = !bbox;
     for (let i = 0; i < ids.length; i++) {
@@ -78,7 +78,7 @@ export function decodeTile(t, bbox) {
       nodes[i] = pid; geometry[i] = { lon, lat };
       if (!inside && lat >= s && lat <= n && lon >= w && lon <= e) inside = true;
     }
-    if (inside) out.push({ id, nodes, geometry, tags: { highway: t.h[h], name: ni >= 0 ? t.n[ni] : undefined, width: width || undefined } });
+    if (inside) out.push({ id, nodes, geometry, cemetery, tags: { highway: t.h[h], name: ni >= 0 ? t.n[ni] : undefined, width: width || undefined } });
   }
   return out;
 }
@@ -160,7 +160,7 @@ export function spans(s, a, b, emit, reverse = false) {
 
 // Splits ways into segments (node to node) and measures how much of each one is explored.
 // Returns { nodes: Map(id -> [lon,lat]), segs: [{a,b,len,frac,done,w}], ways: [{name,hw,path}] }
-export function buildNetwork(ways, fog, { radius = 2, step = 8 } = {}) {
+export function buildNetwork(ways, fog, { radius = 2, step = 8, display = false } = {}) {
   const nodes = new Map(), segs = [], wl = [];
   for (const w of ways) {
     const hw = w.tags?.highway || '';
@@ -173,6 +173,9 @@ export function buildNetwork(ways, fog, { radius = 2, step = 8 } = {}) {
       if (g) nodes.set(w.nodes[i], [g.lon, g.lat]);
     }
     for (let i = 1; i < w.nodes.length; i++) {
+      // Keep these segments only for the map overlay, never for routes.
+      const cemetery = w.cemetery?.includes(i-1);
+      if (cemetery && !display) continue;
       const p = w.geometry[i - 1], q = w.geometry[i];
       if (!p || !q) continue;
       const len = distM(p.lon, p.lat, q.lon, q.lat);
@@ -188,7 +191,7 @@ export function buildNetwork(ways, fog, { radius = 2, step = 8 } = {}) {
         if (covered) hit++;
       }
       const frac = hit / (k + 1);
-      segs.push({ a: w.nodes[i - 1], b: w.nodes[i], len, frac, done: frac === 1, cuts, startCovered, w: wi });
+      segs.push({ a: w.nodes[i - 1], b: w.nodes[i], len, frac, cemetery, done: frac === 1, cuts, startCovered, w: wi });
     }
   }
   return { nodes, segs, ways: wl };
@@ -254,12 +257,17 @@ export function geomBbox(geom) {
 // Stats for a set of segments. Street = all OSM ways sharing a name in the area.
 // A street is "finie" when 100 % of its length is credited.
 export function summarize(net, segFilter = () => true) {
-  let formerDone = 0;
+  let formerDone = 0, cemeteryRoads = 0, cemeteryPaths = 0;
   const st = { roads: { total: 0, done: 0 }, paths: { total: 0, done: 0 }, byName: new Map(), streets: 0, finished: 0 };
   for (let i = 0; i < net.segs.length; i++) {
     const s = net.segs[i];
     if (!segFilter(s, i)) continue;
     const w = net.ways[s.w], c = credit(s);
+    if (s.cemetery) {
+      if (w.path) cemeteryPaths += s.len;
+      else cemeteryRoads += s.len;
+      continue;
+    }
     const bucket = w.path ? st.paths : st.roads;
     // Comparison only, evaluated on exactly the same geometry and traces.
     if (!w.path) formerDone += fraction(s) >= .6 ? s.len : fraction(s) >= .25 ? c : 0;
@@ -272,5 +280,7 @@ export function summarize(net, segFilter = () => true) {
   }
   for (const e of st.byName.values()) { if (e.total < 20) continue; st.streets++; if (e.done >= e.total) st.finished++; }
   st.formerDone = formerDone;
+  st.cemeteryRoads = cemeteryRoads;
+  st.cemeteryPaths = cemeteryPaths;
   return st;
 }

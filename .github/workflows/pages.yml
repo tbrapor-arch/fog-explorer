@@ -48,7 +48,7 @@ jobs:
         id: streets
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          if curl --retry 2 --retry-all-errors --connect-timeout 15 --max-time 240 -fsSL -o idf.osm.pbf https://download.geofabrik.de/europe/france/ile-de-france-latest.osm.pbf; then
+          if curl --retry 2 --retry-all-errors --connect-timeout 15 --max-time 720 -fsSL -o idf.osm.pbf https://download.geofabrik.de/europe/france/ile-de-france-latest.osm.pbf; then
             pip install osmium
             python tools/build_streets.py idf.osm.pbf "$RUNNER_TEMP/new-streets"
             python tools/map_release.py verify "$RUNNER_TEMP/new-streets"

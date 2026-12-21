@@ -15,6 +15,7 @@ Fog of World mesure une surface dévoilée. Cette surface inclut les immeubles e
 
 - Chaque tronçon est testé tous les 8 m. Un point compte s'il est près d'une trace : environ 12 m pour une rue, 18 à 25 m pour un boulevard, selon sa largeur.
 - Chaque point représente une part égale du tronçon. Les portions couvertes sont bleues et les autres orange. Le calcul et les couleurs utilisent les mêmes échantillons, en Île-de-France comme à Hong Kong.
+- Dans les Hauts-de-Seine, la Seine-Saint-Denis, le Val-de-Marne et à Versailles, les allées intérieures repérées dans les cimetières OpenStreetMap sont exclues des statistiques et des itinéraires. Elles restent visibles en vert clair ou en bleu si parcourues. Ce filtre nécessite les tuiles régionales mises à jour.
 - Une rue est **finie** quand toute sa longueur échantillonnée est couverte. La fiche locale permet de comparer avec les anciens seuils sur les mêmes traces. Les anciens bilans sont conservés.
 - Les chemins des parcs, les sentiers et les escaliers ont leur propre %.
 - **Itinéraires** :

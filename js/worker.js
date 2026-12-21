@@ -17,14 +17,14 @@ const midIn = (net, geom) => s => { const a = net.nodes.get(s.a), b = net.nodes.
 
 // Batch adjacent parts of a way only when their coverage agrees.
 function packLines(net, inside) {
-  const out = { done: [], road: [], path: [], donePath: [] };
+  const out = { done: [], road: [], path: [], donePath: [], green: [], greenPath: [] };
   let line, kind, lastB, lastW;
   for (let i=0; i<net.segs.length; i++) {
     if (inside && !inside[i]) { line=null; continue; }
     const s = net.segs[i], path = net.ways[s.w].path;
     if (s.w!==lastW || s.a!==lastB) line=null;
     spans(s,net.nodes.get(s.a),net.nodes.get(s.b),(a,b,covered)=>{
-      const key = path ? (covered ? 'donePath':'path') : (covered ? 'done':'road');
+      const key = s.cemetery && !covered ? (path ? 'greenPath' : 'green') : path ? (covered ? 'donePath':'path') : (covered ? 'done':'road');
       if (!line || kind!==key) { line=[ll(a)]; out[key].push(line); kind=key; }
       line.push(ll(b));
     });
@@ -82,13 +82,13 @@ const api = {
   async analyze({ bbox, geom, radius, code }, prog, signal) {
     const ways = await data.getWays(bbox, prog, code);
     signal.throwIfAborted();
-    const net = buildNetwork(ways, fog, { radius });
+    const net = buildNetwork(ways, fog, { radius, display: true });
     const inside = geom ? Uint8Array.from(net.segs, midIn(net, geom)) : null;
     const st = summarize(net, inside ? (_, i) => inside[i] : undefined);
     const todo = [...st.byName.values()].map(e => ({ name: e.name, total: e.total, done: e.done, left: e.total - e.done, segs: e.segs }))
       .filter(e => e.total >= 20 && e.left > 0).sort((a, b) => b.left - a.left);
     return {
-      version: ways.mapVersion || 'overpass', roads: st.roads, formerDone: st.formerDone, paths: st.paths, finished: st.finished, streets: st.streets,
+      version: ways.mapVersion || 'overpass', roads: st.roads, formerDone: st.formerDone, cemeteryRoads: st.cemeteryRoads, cemeteryPaths: st.cemeteryPaths, paths: st.paths, finished: st.finished, streets: st.streets,
       todoCount: todo.length, virgin: todo.filter(e => e.done === 0).length,
       todo: todo.slice(0, 80).map(e => ({ name: e.name, total: e.total, done: e.done, left: e.left, lines: remainingLines(net,e.segs) })),
       lines: packLines(net, inside),
