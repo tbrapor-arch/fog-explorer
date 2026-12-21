@@ -87,14 +87,14 @@ class Areas(osmium.SimpleHandler):
 
 
 def interior(sites, pts, hw, name, totals):
-    if hw not in PATHS | {'service','pedestrian','living_street','road'}:
+    if hw not in PATHS and hw not in {'service','pedestrian','living_street','road'}:
         return []
     result = []
     for i, ((_,x,y),(_,u,v)) in enumerate(zip(pts,pts[1:])):
         for code, shape in sites.get((math.floor((x+u)*50),math.floor((y+v)*50)), ()):
             if not all(contains(shape,x+(u-x)*f,y+(v-y)*f) for f in (.1,.5,.9)):
                 continue
-            if code == '94073' and 'circulaire' in name.lower():
+            if code == '94073' and ('circulaire' in name.lower() or 'pourtour' in name.lower()):
                 continue
             result.append(i)
             metres = math.hypot((u-x)*73300,(v-y)*111200)
