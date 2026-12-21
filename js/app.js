@@ -180,15 +180,30 @@ let current = null; // { name, code?, geom?, bbox }
 let anaTok = 0, analysis;
 const progTxt = (what, d, t) => t > 1 && d < t ? `${what} : ${d}/${t}…` : `${what}…`;
 const legendStreets = $('#legend').innerHTML;
+const roadsOnly = $('#legend').cloneNode(true);
+roadsOnly.querySelector('.sw.path').closest('span').remove();
+const pathLayer = L.layerGroup();
+const showPaths = $('#showPaths');
+showPaths.checked = ls.get('showPaths') !== '0';
+function updatePaths() {
+  if (showPaths.checked) streetsLayer.addLayer(pathLayer);
+  else streetsLayer.removeLayer(pathLayer);
+  setLegend('commune', showPaths.checked ? legendStreets : roadsOnly.innerHTML);
+}
+showPaths.onchange = () => {
+  ls.set('showPaths', showPaths.checked ? '1' : '0');
+  if (legendFor.commune) updatePaths();
+};
 
 function drawStreets(lines) {
   streetsLayer.clearLayers();
+  pathLayer.clearLayers();
   const cNew = css('--new'), cDone = css('--done'), o = { interactive: false, smoothFactor: 0.3, lineCap: 'butt' };
   if (lines.done.length) L.polyline(lines.done, { ...o, color: cDone, weight: 3.5, opacity: .95 }).addTo(streetsLayer);
-  if (lines.donePath.length) L.polyline(lines.donePath, { ...o, color: cDone, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(streetsLayer);
-  if (lines.path.length) L.polyline(lines.path, { ...o, color: cNew, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(streetsLayer);
+  if (lines.donePath.length) L.polyline(lines.donePath, { ...o, color: cDone, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(pathLayer);
+  if (lines.path.length) L.polyline(lines.path, { ...o, color: cNew, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(pathLayer);
   if (lines.road.length) L.polyline(lines.road, { ...o, color: cNew, weight: 3.5, opacity: .95 }).addTo(streetsLayer);
-  setLegend('commune', legendStreets);
+  updatePaths();
 }
 
 async function analyze(area, fitView = true) {
