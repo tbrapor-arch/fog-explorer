@@ -73,7 +73,7 @@ async function compute(steps, signal) {
 data.onDataUpdate(() => { touchedCache = null; });
 const api = {
   journal(job,prog,signal) { return compareImport(job,fog,data,prog,signal); },
-  init({ base, hk = false }) { data.setRegion(hk); data.setBase(base); appBase = base; },
+  init({ base, hk = false, former = false }) { data.setRegion(hk, former); data.setBase(base); appBase = base; },
   setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,
   useManifest(m) { data.useManifest(m); },

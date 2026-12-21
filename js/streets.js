@@ -242,7 +242,28 @@ function inPolygon(x, y, poly) {
   for (let i = 1; i < poly.length; i++) if (inRing(x, y, poly[i])) return false;
   return true;
 }
+// Historical outlines are simplified. Partition the current parent exactly:
+// assign any sliver between outlines to the closest old boundary.
+function formerIndex(x, y, rings) {
+  for (let i=0; i<rings.length; i++) if (inRing(x,y,rings[i])) return i;
+  const scale = Math.cos(y*Math.PI/180);
+  let best = Infinity, winner = 0;
+  rings.forEach((ring,i) => {
+    for (let j=1; j<ring.length; j++) {
+      const a = (ring[j-1][0]-x)*scale, b = ring[j-1][1]-y;
+      const dx = (ring[j][0]-x)*scale-a, dy = ring[j][1]-y-b;
+      const t = Math.max(0,Math.min(1,-(a*dx+b*dy)/(dx*dx+dy*dy || 1)));
+      const d = (a+t*dx)**2 + (b+t*dy)**2;
+      if (d < best) { best=d; winner=i; }
+    }
+  });
+  return winner;
+}
 export function inGeometry(lon, lat, geom) {
+  if (geom.division) {
+    const {parent,rings,index} = geom.division;
+    return inGeometry(lon,lat,parent) && formerIndex(lon,lat,rings) === index;
+  }
   if (geom.type === 'Polygon') return inPolygon(lon, lat, geom.coordinates);
   for (const poly of geom.coordinates) if (inPolygon(lon, lat, poly)) return true;
   return false;
