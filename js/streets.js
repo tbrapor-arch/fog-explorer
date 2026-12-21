@@ -114,7 +114,7 @@ export async function fetchStations([s, w, n, e]) {
   throw new Error('Gares indisponibles pour le moment (' + (last?.message || 'réseau') + ').');
 }
 
-export const km = m => (m / 1000).toLocaleString('fr-FR', { maximumFractionDigits: m < 10000 ? 1 : 0 }) + ' km';
+export const km = m => m > 0 && m < 100 ? Math.max(1,Math.round(m)) + ' m' : (m / 1000).toLocaleString('fr-FR', { maximumFractionDigits: m < 10000 ? 1 : 0 }) + ' km';
 
 export function distM(lon1, lat1, lon2, lat2) {
   const R = 6371008.8, r = Math.PI / 180;
@@ -134,15 +134,33 @@ function radiusFor(hw, width, base) {
   return base;
 }
 
-// How much of a segment counts as explored, in metres:
-//  - ≥ 60 % of its sample points near a trace: the whole segment (it is "fait");
-//  - 25–60 %: proportional credit (walked part of it);
-//  - < 25 %: nothing (that's usually just crossing it at a junction).
-export const credit = s => s.done ? s.len : s.frac >= 0.25 ? s.len * s.frac : 0;
+// Use the very same sample weights for metres, colours and route scoring.
+export const METHOD = 'proportional-v1';
+export const fraction = s => s.frac ?? (s.done ? 1 : 0);
+export const credit = s => s.len * fraction(s);
+export const uncovered = s => 1 - fraction(s);
+export const percentText = p => p > 0 && p < .0001 ? '< 0,01' :
+  p < 1 && p > .9999 ? '> 99,99' : (100*p).toLocaleString('fr-FR',{maximumFractionDigits:2});
+
+// A transition at sample j splits the line at j / sampleCount. Keep only
+// transitions, not every sample. The graph's original junctions stay intact.
+export function spans(s, a, b, emit, reverse = false) {
+  if (!s.cuts) { emit(a,b,fraction(s) === 1); return; }
+  let covered = reverse && s.cuts.length%2 ? !s.startCovered : s.startCovered;
+  let from = a;
+  for (let i=0; i<s.cuts.length; i++) {
+    const t = reverse ? 1-s.cuts[s.cuts.length-1-i] : s.cuts[i];
+    const to = [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t];
+    emit(from,to,covered);
+    from=to;
+    covered=!covered;
+  }
+  emit(from,b,covered);
+}
 
 // Splits ways into segments (node to node) and measures how much of each one is explored.
 // Returns { nodes: Map(id -> [lon,lat]), segs: [{a,b,len,frac,done,w}], ways: [{name,hw,path}] }
-export function buildNetwork(ways, fog, { radius = 2, step = 8, threshold = 0.6 } = {}) {
+export function buildNetwork(ways, fog, { radius = 2, step = 8 } = {}) {
   const nodes = new Map(), segs = [], wl = [];
   for (const w of ways) {
     const hw = w.tags?.highway || '';
@@ -160,13 +178,17 @@ export function buildNetwork(ways, fog, { radius = 2, step = 8, threshold = 0.6 
       const len = distM(p.lon, p.lat, q.lon, q.lat);
       if (len < 0.1) continue;
       const k = Math.max(1, Math.round(len / step));
-      let hit = 0;
+      let hit = 0, startCovered, last, cuts;
       for (let j = 0; j <= k; j++) {
         const t = j / k;
-        if (fog && fog.near(p.lon + (q.lon - p.lon) * t, p.lat + (q.lat - p.lat) * t, r)) hit++;
+        const covered = !!fog && fog.near(p.lon + (q.lon - p.lon) * t, p.lat + (q.lat - p.lat) * t, r);
+        if (!j) startCovered = covered;
+        else if (covered !== last) (cuts ||= []).push(j/(k+1));
+        last = covered;
+        if (covered) hit++;
       }
       const frac = hit / (k + 1);
-      segs.push({ a: w.nodes[i - 1], b: w.nodes[i], len, frac, done: frac >= threshold, w: wi });
+      segs.push({ a: w.nodes[i - 1], b: w.nodes[i], len, frac, done: frac === 1, cuts, startCovered, w: wi });
     }
   }
   return { nodes, segs, ways: wl };
@@ -230,14 +252,17 @@ export function geomBbox(geom) {
 }
 
 // Stats for a set of segments. Street = all OSM ways sharing a name in the area.
-// A street is "finie" when ≥ 90 % of its length is credited.
+// A street is "finie" when 100 % of its length is credited.
 export function summarize(net, segFilter = () => true) {
+  let formerDone = 0;
   const st = { roads: { total: 0, done: 0 }, paths: { total: 0, done: 0 }, byName: new Map(), streets: 0, finished: 0 };
   for (let i = 0; i < net.segs.length; i++) {
     const s = net.segs[i];
     if (!segFilter(s, i)) continue;
     const w = net.ways[s.w], c = credit(s);
     const bucket = w.path ? st.paths : st.roads;
+    // Comparison only, evaluated on exactly the same geometry and traces.
+    if (!w.path) formerDone += fraction(s) >= .6 ? s.len : fraction(s) >= .25 ? c : 0;
     bucket.total += s.len; bucket.done += c;
     if (!w.path && w.name) {
       let e = st.byName.get(w.name);
@@ -245,6 +270,7 @@ export function summarize(net, segFilter = () => true) {
       e.total += s.len; e.done += c; e.segs.push(s);
     }
   }
-  for (const e of st.byName.values()) { if (e.total < 20) continue; st.streets++; if (e.done >= 0.9 * e.total) st.finished++; }
+  for (const e of st.byName.values()) { if (e.total < 20) continue; st.streets++; if (e.done >= e.total) st.finished++; }
+  st.formerDone = formerDone;
   return st;
 }

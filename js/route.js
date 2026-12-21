@@ -1,7 +1,7 @@
 // Walking routes that favour unexplored streets.
 // Cost of a segment = length x (explored ? 1 : alpha). alpha < 1 makes new streets "cheaper",
 // so the shortest path bends toward them; a lower alpha accepts bigger detours.
-import { distM } from './streets.js';
+import { distM, spans, uncovered } from './streets.js';
 
 class Heap {
   constructor() { this.k = []; this.v = []; }
@@ -140,8 +140,8 @@ export class Graph {
       if (!a) continue;
       for (let j = 0; j < a.length; j += 2) {
         const v = a[j], si = a[j + 1], s = segs[si];
-        const fresh = !s.done && !(used && used.has(si));
-        let c = s.len * (fresh ? alpha : 1) * mult[si];
+        const fresh = used?.has(si) ? 0 : uncovered(s);
+        let c = s.len * (1 - fresh * (1 - alpha)) * mult[si];
         if (penalty && penalty.has(si)) c *= penalty.get(si);
         const nd = du + c;
         if (nd < dist[v] - 1e-9) { dist[v] = nd; prev[v] = u; prevSeg[v] = si; if (metres) metres[v] = metres[u] + s.len; h.push(nd, v); }
@@ -197,14 +197,20 @@ export class Graph {
   describe(parts) {
     const segs = [].concat(...parts.map(p => p.segs)), nodes = [];
     parts.forEach((p, i) => nodes.push(...(i ? p.path.slice(1) : p.path)));
-    const seen = new Set(), isNew = []; let len = 0, fresh = 0;
-    for (const si of segs) {
-      const s = this.segs[si]; len += s.len;
-      const nw = !s.done && !seen.has(si);
-      if (nw) fresh += s.len;
-      isNew.push(nw); seen.add(si);
+    const seen = new Set(), isNew = [], coords = [this.coords[nodes[0]]];
+    let len = 0, fresh = 0;
+    for (const [i,si] of segs.entries()) {
+      const s=this.segs[si], repeated=seen.has(si);
+      len += s.len;
+      if (!repeated) fresh += s.len * uncovered(s);
+      const a=this.coords[nodes[i]], b=this.coords[nodes[i+1]];
+      spans(s,a,b,(_,end,covered)=>{
+        coords.push(end);
+        isNew.push(!covered && !repeated);
+      }, this.idx.get(s.b)===nodes[i]);
+      seen.add(si);
     }
-    return { len, fresh, segs, isNew, coords: nodes.map(i => this.coords[i]) };
+    return { len, fresh, segs, isNew, coords };
   }
 }
 
@@ -345,7 +351,7 @@ export function* communeSteps(g, start, { budget, inArea, ends, shared = prepare
       if (v === cur) continue;
       const p = t.prev[v], si = t.prevSeg[v], s = segs[si];
       real[v] = real[p] + s.len;
-      gain[v] = gain[p] + (!s.done && !used.has(si) && inArea(si) ? s.len : 0);
+      gain[v] = gain[p] + (!used.has(si) && inArea(si) ? s.len * uncovered(s) : 0);
       if (gain[v] < 120 || walked + real[v] + toEnd(v) > budget) continue;
       const sc = gain[v] / (real[v] + 150);
       if (sc > bs || (sc === bs && (t.dist[v] < t.dist[best] || (t.dist[v] === t.dist[best] && v < best)))) { bs = sc; best = v; }
@@ -375,7 +381,7 @@ export function* communeSteps(g, start, { budget, inArea, ends, shared = prepare
   const d = g.describe(parts);
   if (d.len > budget) return null;
   const seen = new Set(); let freshIn = 0;
-  for (const si of d.segs) { if (!seen.has(si) && !segs[si].done && inArea(si)) freshIn += segs[si].len; seen.add(si); }
+  for (const si of d.segs) { if (!seen.has(si) && inArea(si)) freshIn += segs[si].len * uncovered(segs[si]); seen.add(si); }
   return { ...d, freshIn, end: e };
 }
 

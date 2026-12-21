@@ -4,7 +4,7 @@
 import { compareImport } from './journal.js';
 import { coverage } from './hk.js';
 import { FogMap, WORLD } from './fog.js';
-import { buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
+import { spans, buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
 import { Graph, routesAB, loopSteps, prepareCommune, communeSteps } from './route.js';
 import { largestNetworks, components } from './network.js';
 import { enclosedAreas } from './enclosed.js';
@@ -15,21 +15,29 @@ let fog = null, touchedCache = null, netCache = null, areaCache = null, compCach
 const ll = p => [p[1], p[0]];
 const midIn = (net, geom) => s => { const a = net.nodes.get(s.a), b = net.nodes.get(s.b); return inGeometry((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, geom); };
 
-// streets as a few long lines per kind, ready to be drawn in three strokes
+// Batch adjacent parts of a way only when their coverage agrees.
 function packLines(net, inside) {
-  const out = { done: [], road: [], path: [] };
-  let line = [], kind = null, lastB = null, lastW = -1;
-  const flush = () => { if (line.length > 1) out[kind].push(line); line = []; };
-  for (let i = 0; i < net.segs.length; i++) {
-    if (inside && !inside[i]) { flush(); lastB = null; continue; }
-    const s = net.segs[i];
-    const k = s.done ? 'done' : net.ways[s.w].path ? 'path' : 'road';
-    if (s.w !== lastW || k !== kind || s.a !== lastB) { flush(); line.push(ll(net.nodes.get(s.a))); }
-    line.push(ll(net.nodes.get(s.b)));
-    kind = k; lastB = s.b; lastW = s.w;
+  const out = { done: [], road: [], path: [], donePath: [] };
+  let line, kind, lastB, lastW;
+  for (let i=0; i<net.segs.length; i++) {
+    if (inside && !inside[i]) { line=null; continue; }
+    const s = net.segs[i], path = net.ways[s.w].path;
+    if (s.w!==lastW || s.a!==lastB) line=null;
+    spans(s,net.nodes.get(s.a),net.nodes.get(s.b),(a,b,covered)=>{
+      const key = path ? (covered ? 'donePath':'path') : (covered ? 'done':'road');
+      if (!line || kind!==key) { line=[ll(a)]; out[key].push(line); kind=key; }
+      line.push(ll(b));
+    });
+    lastW=s.w; lastB=s.b;
   }
-  flush();
   return out;
+}
+function remainingLines(net,segs) {
+  const lines=[];
+  for (const s of segs) spans(s,net.nodes.get(s.a),net.nodes.get(s.b),(a,b,covered)=>{
+    if (!covered) lines.push([ll(a),ll(b)]);
+  });
+  return lines;
 }
 // Inside Île-de-France or not, from a sample of a piece's points: 'in', 'part' or 'out' (null if
 // the departments are unavailable). A point counts as inside if it or a point ~150 m around it is in
@@ -78,11 +86,11 @@ const api = {
     const inside = geom ? Uint8Array.from(net.segs, midIn(net, geom)) : null;
     const st = summarize(net, inside ? (_, i) => inside[i] : undefined);
     const todo = [...st.byName.values()].map(e => ({ name: e.name, total: e.total, done: e.done, left: e.total - e.done, segs: e.segs }))
-      .filter(e => e.left > 30 && e.done < 0.9 * e.total).sort((a, b) => b.left - a.left);
+      .filter(e => e.total >= 20 && e.left > 0).sort((a, b) => b.left - a.left);
     return {
-      version: ways.mapVersion || 'overpass', roads: st.roads, paths: st.paths, finished: st.finished, streets: st.streets,
-      todoCount: todo.length, virgin: todo.filter(e => e.done < 1).length,
-      todo: todo.slice(0, 80).map(e => ({ name: e.name, total: e.total, done: e.done, left: e.left, lines: e.segs.map(s => [ll(net.nodes.get(s.a)), ll(net.nodes.get(s.b))]) })),
+      version: ways.mapVersion || 'overpass', roads: st.roads, formerDone: st.formerDone, paths: st.paths, finished: st.finished, streets: st.streets,
+      todoCount: todo.length, virgin: todo.filter(e => e.done === 0).length,
+      todo: todo.slice(0, 80).map(e => ({ name: e.name, total: e.total, done: e.done, left: e.left, lines: remainingLines(net,e.segs) })),
       lines: packLines(net, inside),
     };
   },

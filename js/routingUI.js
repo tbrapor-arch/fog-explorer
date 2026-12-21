@@ -1,5 +1,5 @@
 import { toGPX, toKML } from './route.js';
-import { distM, km } from './streets.js';
+import { distM, km, percentText } from './streets.js';
 import { ls } from './store.js';
 import * as data from './data.js';
 export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapStats, progTxt }) {
@@ -253,8 +253,8 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
       out.innerHTML = routes.map((r, i) => `
         <div class="card" data-i="${i}">
           <div class="t"><span>${esc(r.label)}</span><span>+${km(r.fresh)} nouveaux</span></div>
-          <div class="split" title="Part de rues nouvelles"><i style="width:${pct(r.fresh, r.len)}%"></i></div>
-          <div class="kv"><span>${km(r.len)} · ~${Math.round(r.len / 1000 / 4.5 * 60)} min</span><span>${pct(r.fresh, r.len)} % de rues nouvelles${curMode === 'ab' && i ? ' · détour +' + pct(r.len - base, base) + ' %' : ''}</span></div>
+          <div class="split" title="Part de rues nouvelles"><i style="width:${100*r.fresh/r.len}%"></i></div>
+          <div class="kv"><span>${km(r.len)} · ~${Math.round(r.len / 1000 / 4.5 * 60)} min</span><span>${percentText(r.fresh/r.len)} % de rues nouvelles${curMode === 'ab' && i ? ' · détour +' + pct(r.len - base, base) + ' %' : ''}</span></div>
           ${curMode === 'loop' ? `<div class="kv"><span>${Math.abs(r.len - target) < 1 ? 'Distance cible atteinte' : Math.round(Math.abs(r.len - target)) + ' m de ' + (r.len > target ? 'plus' : 'moins')} · ${r.repeated < 1 ? 'aucun tronçon répété' : Math.round(r.repeated) + ' m en double'}</span></div>` : ''}
           ${r.note ? `<div class="kv"><span>${esc(r.note)}</span></div>` : ''}
           <div class="acts"><button class="btn small primary" data-kml="${i}">Tracé KML</button><button class="btn small" data-gpx="${i}">GPX</button><a class="btn small ghost" data-gm="${i}" target="_blank" rel="noopener noreferrer">Itinéraire Google</a></div>
@@ -288,13 +288,13 @@ export function initRoutingUI({ ui, state, locate, routeLayer, markerLayer, tapS
     const r = routes[i], cNew = css('--new'), cDone = css('--done');
     L.polyline(r.coords.map(ll), { color: '#fff', weight: 10, opacity: .95, interactive: false }).addTo(routeLayer);
     const runs = { true: [], false: [] };
-    let run = [ll(r.coords[0])], state = !!r.isNew[0];
+    let run = [ll(r.coords[0])], freshRun = !!r.isNew[0];
     for (let k = 0; k < r.isNew.length; k++) {
-      if (!!r.isNew[k] !== state) { runs[state].push(run); run = [run[run.length - 1]]; state = !!r.isNew[k]; }
+      if (!!r.isNew[k] !== freshRun) { runs[freshRun].push(run); run = [run[run.length - 1]]; freshRun = !!r.isNew[k]; }
       run.push(ll(r.coords[k + 1]));
     }
-    runs[state].push(run);
-    for (const s of [false, true]) if (runs[s].length) L.polyline(runs[s], { color: s ? cNew : cDone, weight: 6, opacity: 1, lineCap: 'round', interactive: false }).addTo(routeLayer);
+    runs[freshRun].push(run);
+    for (const s of [false, true]) if (runs[s].length) L.polyline(runs[s], { color: s ? cNew : cDone, weight: 6, opacity: 1, lineCap: 'butt', interactive: false }).addTo(routeLayer);
     // labels to switch variant from the map
     routes.forEach((x, j) => {
       const at = x.coords[Math.floor(x.coords.length * (0.35 + 0.15 * j))] || x.coords[0];

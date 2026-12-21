@@ -5,7 +5,7 @@ import { initWorker } from './initWorker.js';
 import { initLocation } from './initLocation.js';
 import { initSheet } from './initSheet.js';
 import { FogMap } from './fog.js';
-import { km } from './streets.js';
+import { km, percentText } from './streets.js';
 import { initRoutingUI } from './routingUI.js';
 import { initHistory } from './history.js';
 import { initSync } from './sync.js';
@@ -183,8 +183,9 @@ const legendStreets = $('#legend').innerHTML;
 
 function drawStreets(lines) {
   streetsLayer.clearLayers();
-  const cNew = css('--new'), cDone = css('--done'), o = { interactive: false, smoothFactor: 1.3 };
-  if (lines.done.length) L.polyline(lines.done, { ...o, color: cDone, weight: 2, opacity: .75 }).addTo(streetsLayer);
+  const cNew = css('--new'), cDone = css('--done'), o = { interactive: false, smoothFactor: 0.3, lineCap: 'butt' };
+  if (lines.done.length) L.polyline(lines.done, { ...o, color: cDone, weight: 3.5, opacity: .95 }).addTo(streetsLayer);
+  if (lines.donePath.length) L.polyline(lines.donePath, { ...o, color: cDone, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(streetsLayer);
   if (lines.path.length) L.polyline(lines.path, { ...o, color: cNew, weight: 2.5, opacity: .95, dashArray: '5 5' }).addTo(streetsLayer);
   if (lines.road.length) L.polyline(lines.road, { ...o, color: cNew, weight: 3.5, opacity: .95 }).addTo(streetsLayer);
   setLegend('commune', legendStreets);
@@ -217,11 +218,11 @@ async function analyze(area, fitView = true) {
 }
 
 function renderStats(area, r) {
-  const rd = r.roads, p = rd.total ? rd.done / rd.total : 0, P = Math.round(p * 100), lv = levelFromPct(p, true);
+  const rd = r.roads, p = rd.total ? rd.done / rd.total : 0, P = percentText(p), lv = levelFromPct(p, true);
   const nx = lv < 5 ? Math.max(lv + 1, 2) : 0, need = nx ? Math.max(0, LEVEL_MIN[nx] * rd.total - rd.done) : 0;
   const next = !rd.total ? '' : nx
     ? `<p class="next">Encore <b>${km(need)}</b> de rues nouvelles pour passer « ${LEVELS[nx]} ».</p>`
-    : `<p class="next">${hk ? 'District terminé.' : 'Commune finie.'} Il reste <b>${km(rd.total - rd.done)}</b> pour atteindre 100 %.</p>`;
+    : `<p class="next">${hk ? 'District terminé.' : 'Commune finie.'} Toutes les rues sont couvertes.</p>`;
   $('#communeOut').innerHTML = `
     <div class="hero">
       <div class="pc">${P}<i>%</i></div>
@@ -233,16 +234,19 @@ function renderStats(area, r) {
       ${[2, 3, 4, 5].map(i => `<span class="tick" style="left:${LEVEL_MIN[i] * 100}%"></span><span class="lab${i === lv ? ' on' : ''}" style="left:${LEVEL_MIN[i] * 100}%">${LEVELS[i]}</span>`).join('')}
     </div>
     ${next}
+    ${rd.total ? `<details class="todo"><summary>Comparer avec l’ancien calcul</summary>
+      <p class="muted small">Sur les mêmes traces · ${percentText(r.formerDone/rd.total)} % → ${P} %<br>
+      ${km(r.formerDone)} avec les anciens seuils · ${km(rd.done)} au prorata</p></details>` : ''}
     <div class="facts">
       <div><b>${r.finished}<small> / ${r.streets}</small></b><span>rues finies</span></div>
       <div><b>${r.virgin}</b><span>rues jamais foulées</span></div>
-      <div><b>${pct(r.paths.done, r.paths.total)}<small> %</small></b><span>des chemins et allées</span></div>
+      <div><b>${r.paths.total ? percentText(r.paths.done/r.paths.total) : '0'}<small> %</small></b><span>des chemins et allées</span></div>
     </div>
     ${area.geom ? `<button id="toCom" class="btn primary">Itinéraire pour cocher ${esc(area.name)}</button>` : ''}
     <details class="todo"><summary>Rues à finir (${r.todoCount})</summary>
     <ul class="list" id="todo">${r.todo.map((e, i) => `
       <li data-i="${i}"><span class="n">${esc(e.name)}</span><span class="v">${km(e.left)}</span>
-      <span class="s">${e.done < 1 ? 'jamais parcourue' : pct(e.done, e.total) + ' % faite'} · ${km(e.total)} au total</span></li>`).join('')}</ul>
+      <span class="s">${e.done === 0 ? 'jamais parcourue' : percentText(e.done/e.total) + ' % faite'} · ${km(e.total)} au total</span></li>`).join('')}</ul>
     ${r.todoCount > r.todo.length ? `<p class="muted small" style="padding:8px 0">Les ${r.todo.length} plus longues sont listées.</p>` : ''}</details>`;
   setHead('commune', area.name[0].toUpperCase() + area.name.slice(1), `${P} % · ${LEVELS[lv]}`);
   $('#toCom')?.addEventListener('click', () => { showTab('route'); setMode('com'); });
@@ -359,7 +363,7 @@ $('#communeQ').addEventListener('input', async e => {
   try {
     const list = await data.searchCommunes(q, 8);
     if (n !== suggestN) return;
-    ul.innerHTML = list.map(f => { const p = conquest.stat(f.code); return `<li data-code="${f.code}">${lvDot(levelOf(f.code))}<span>${esc(f.nom)} <small>${esc(f.cp)}</small></span><span class="r">${p ? Math.round(p.p * 100) + ' %' : ''}</span></li>`; }).join('') || '<li class="muted">Aucun résultat dans cette région</li>';
+    ul.innerHTML = list.map(f => { const p = conquest.stat(f.code); return `<li data-code="${f.code}">${lvDot(levelOf(f.code))}<span>${esc(f.nom)} <small>${esc(f.cp)}</small></span><span class="r">${p ? percentText(p.p) + ' %' : ''}</span></li>`; }).join('') || '<li class="muted">Aucun résultat dans cette région</li>';
     ul.hidden = false;
   } catch (err) { ul.hidden = true; toast("Limites indisponibles : ouvre une fois l'appli avec du réseau pour les garder sur ce téléphone.", true); }
 });

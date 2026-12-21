@@ -1,5 +1,5 @@
 import { FogMap, WORLD } from './fog.js';
-import { buildNetwork, summarize, inGeometry } from './streets.js';
+import { METHOD, percentText, buildNetwork, summarize, inGeometry } from './streets.js';
 import { idbGet, putRequired, saveReport } from './store.js';
 
 const names = {75:'Paris',77:'Seine-et-Marne',78:'Yvelines',91:'Essonne',92:'Hauts-de-Seine',93:'Seine-Saint-Denis',94:'Val-de-Marne',95:"Val-d’Oise"};
@@ -69,7 +69,7 @@ export async function compareImport(job,now,data,progress,signal) {
     if (boxes.some(([s,w,n,e])=>s<=c && n>=a && w<=d && e>=b)) first.push(f);
   }
   const last=await idbGet(data.regionKey('journalIndex'));
-  const reuse=last && last.id===job.prev && last.version===version && last.radius===job.radius && !job.hk;
+  const reuse=last?.method===METHOD && last.id===job.prev && last.version===version && last.radius===job.radius && !job.hk;
   const computed={}, failed=[], results=[];
   let tick=0;
   async function run(f,changed) {
@@ -126,7 +126,7 @@ export function distance(m) {
 }
 export function points(r) {
   const p=100*r.gain/r.total;
-  return signed(p,Math.abs(p)<.01?5:2)+' pt'+(Math.abs(p)>1?'s':'')+' → '+num(100*r.done/r.total,3)+' %';
+  return signed(p,Math.abs(p)<.01?5:2)+' pt'+(Math.abs(p)>1?'s':'')+' → '+percentText(r.done/r.total)+' %';
 }
 
 export function initJournal({$,esc,rpc,toast},state,conquest,hk) {
@@ -155,6 +155,7 @@ export function initJournal({$,esc,rpc,toast},state,conquest,hk) {
         ${items.map(r=>`<div class="jourTown">${esc(r.name)}<div class="jourLine">${measureLine(r)}</div></div>`).join('')}</section>`).join('')}
       ${entry.failed?.length?`<p class="muted small">Cartes manquantes · ${entry.failed.map(esc).join(', ')}</p>`:''}
       ${entry.retry && entry.id===state.fogMeta?.journalId && entry.hk===hk?'<button id="journalRetry" class="btn small">Reprendre le calcul</button>':''}
+      ${entry.method===METHOD ? '' : '<p class="muted small">Bilan historique avec les anciens seuils.</p>'}
       <p class="muted small">Évolution du pourcentage de rues couvertes depuis l’import précédent. Les kilomètres mesurent la variation de couverture des rues. Chaque rue compte une seule fois.</p>`;
     const retry=$('#journalRetry');
     if (retry) retry.onclick=()=>resume(true);
@@ -181,7 +182,7 @@ export function initJournal({$,esc,rpc,toast},state,conquest,hk) {
     const ctrl=task=new AbortController();
     const {id,date}=job;
     let checkpoint=false;
-    const entry=currentEntry={id,date,hk,running:true,message:'Comparaison des traces…'};
+    const entry=currentEntry={id,date,hk,method:METHOD,running:true,message:'Comparaison des traces…'};
     show(entry,open);
     const valid=()=>task===ctrl && !state.wiping && id===state.fogMeta?.journalId;
     try {
@@ -198,7 +199,7 @@ export function initJournal({$,esc,rpc,toast},state,conquest,hk) {
       Object.assign(entry,{results:r.results,totals:r.totals,failed:r.failed,retry,
         message:retry?'Bilan partiel. Certaines cartes sont indisponibles.':!r.results.length?'Aucune variation de couverture des rues dans cette région.':r.results.some(row=>row.gain<0)?'Certaines rues ne figurent plus dans les traces importées.':''});
       if (job.radius===state.radius) conquest.applyJournal(r.computed,r.version,id).catch(()=>{});
-      if (!retry && !hk) await putRequired('journalIndex',{id,radius:job.radius,version:r.version,rows:r.computed}).catch(()=>{});
+      if (!retry && !hk) await putRequired('journalIndex',{method:METHOD,id,radius:job.radius,version:r.version,rows:r.computed}).catch(()=>{});
     } catch {
       if (!valid()) return;
       entry.retry=true; entry.message='Calcul incomplet. Vérifie ta connexion puis réessaie.';

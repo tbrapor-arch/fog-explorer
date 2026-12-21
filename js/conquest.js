@@ -1,6 +1,6 @@
 import { idbGet, idbSet, ls } from './store.js';
 import * as data from './data.js';
-import { km } from './streets.js';
+import { km, METHOD, percentText } from './streets.js';
 
 function roadSummary(features, stats, stale) {
   let total = 0, done = 0, missing = 0;
@@ -26,17 +26,17 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   const share = (v,t) => t ? areaText(100*v/t) + ' %' : '—';
   const { fit, sheetPeek } = sheet;
   // ---------------- levels ----------------
-  // By % of street length walked. "Finie" stops at 90 %: a few streets are always unreachable or badly mapped.
+  // Completion requires all sampled street length.
   const LEVELS = ['Vierge', 'Traversée', 'Visitée', 'Explorée', 'Conquise', 'Finie'];
-  const LEVEL_MIN = [0, 0, 0.10, 0.25, 0.50, 0.90];
+  const LEVEL_MIN = [0, 0, 0.10, 0.25, 0.50, 1];
   function levelFromPct(p, touchedOrPos) {
     for (let i = LEVELS.length - 1; i >= 2; i--) if (p >= LEVEL_MIN[i]) return i;
     return touchedOrPos || p > 0 ? 1 : 0;
   }
   let pcts = {};
-  const pctsReady = idbGet(data.regionKey('pcts')).then(v => { if (v?.radius === state.radius && v.values) pcts = v.values; });
+  const pctsReady = idbGet(data.regionKey('pcts')).then(v => { if (v?.radius === state.radius && v.values && v.method === METHOD) pcts = v.values; });
   function persistStats() {
-    if (!state.wiping) return idbSet(data.regionKey('pcts'), { radius: state.radius, values: pcts });
+    if (!state.wiping) return idbSet(data.regionKey('pcts'), { radius: state.radius, values: pcts, ...(Object.keys(pcts).length ? {method:METHOD} : {}) });
   }
   let touched = null, touchedP = null;
   function ensureTouched() {
@@ -162,7 +162,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
         <button id="cvLevels" class="${conqView === 'levels' ? 'on' : ''}" role="radio" aria-checked="${conqView === 'levels'}">Niveaux</button>
       </div>
       ${conqView === 'levels' ? `<div class="levels">${LEVELS.map((l, i) => `<div><b>${n[i]}</b><span><i style="background:${cols[i]}"></i>${l}s</span></div>`).join('')}</div>
-      <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise 50–90 %, finie ≥ 90 %.</p>` : ''}
+      <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise de 50 % à moins de 100 %, finie à 100 %.</p>` : ''}
       ${!hk && conqDept === 'all' ? `<ul class="list" id="deptList">${Object.entries(DEPTS).map(([c, nm]) => { const st = per[c] || { n: 0, v: 0 }; return `
         <li data-d="${c}"><span class="n">${c} · ${esc(nm)}</span><span class="v">${st.roads?.label || '—'}</span>
         <span class="s">${st.v}/${st.n} communes · ${st.roads?.distance || '—'} de rues
@@ -208,7 +208,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
       .sort((a, b) => (b.p?.p ?? -1) - (a.p?.p ?? -1) || (hk ? (pxIn(b.f.code)||0)-(pxIn(a.f.code)||0) : 0) || a.f.nom.localeCompare(b.f.nom));
     const stale = r => r.p && isStale(r.f.code);
     const list = () => `${rows.slice(0, 400).map(r => `
-        <li data-code="${r.f.code}"><span class="n">${lvDot(r.lv)}${esc(r.f.nom)}</span><span class="v">${r.p ? (hk ? (100*r.p.p).toLocaleString('fr-FR',{maximumFractionDigits:2}) : Math.round(r.p.p * 100)) + ' %' : '—'}</span>
+        <li data-code="${r.f.code}"><span class="n">${lvDot(r.lv)}${esc(r.f.nom)}</span><span class="v">${r.p ? percentText(r.p.p) + ' %' : '—'}</span>
         <span class="s">${hk && r.p ? km(r.p.p*r.p.km) + " sur " + km(r.p.km) + " de rues<br>" : ""}${hk ? `${areaText(pxIn(r.f.code)||0)} km² · ${share(pxIn(r.f.code)||0,r.f.area)} du district<br>` : ''}${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
     if (!$('#tableQ')) {
       $('#comTable').innerHTML = `
@@ -320,7 +320,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     const pop = L.popup({ maxWidth: 260, className: 'qpop' }).setLatLng(latlng).setContent(`<b>${esc(f.nom)}</b><br><span class="spin"></span> calcul…`).openOn(map);
     try {
       const e = await quickStats(f), lv = levelFromPct(e.p, beenIn(f.code));
-      pop.setContent(`<b>${esc(f.nom)}</b><div class="qbig">${Math.round(e.p * 100)} %<small> des rues · ${LEVELS[lv]}</small></div>
+      pop.setContent(`<b>${esc(f.nom)}</b><div class="qbig">${percentText(e.p)} %<small> des rues · ${LEVELS[lv]}</small></div>
         ${e.n ? `<div class="qs">${e.fin} rues finies sur ${e.n} · ${km(e.km)} de rues</div>` : ''}
         <div class="qs">calculé le ${fmtDay(e.t)}</div>
         <div class="qa"><button class="btn small" data-q="detail">Détail</button></div>`);
