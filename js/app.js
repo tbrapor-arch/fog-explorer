@@ -5,7 +5,7 @@ import { initWorker } from './initWorker.js';
 import { initLocation } from './initLocation.js';
 import { initSheet } from './initSheet.js';
 import { FogMap } from './fog.js';
-import { km, percentText } from './streets.js';
+import { configureStats, km, percentText } from './streets.js';
 import { initRoutingUI } from './routingUI.js';
 import { initHistory } from './history.js';
 import { initSync } from './sync.js';
@@ -71,7 +71,25 @@ if (hk) {
   $('#conquestBtn').textContent = 'Afficher la carte des districts';
   $('#comTable p').textContent = 'La liste apparaît avec la carte des districts.';
 }
-const { rpc } = initWorker(hk, former);
+const settings = hk ? '' : ls.get('idfCalculation') || '';
+const options = { paths:settings.includes('P'), sites:settings.includes('C'), old:former };
+configureStats(options);
+$('#idfCalc').hidden = hk;
+$('#calcPaths').checked = options.paths;
+$('#calcSites').checked = options.sites;
+$('#applyCalc').onclick = () => {
+  const button = $('#applyCalc'), status = $('#calcStatus');
+  const next = ($('#calcPaths').checked?'P':'') + ($('#calcSites').checked?'C':'');
+  if (next === settings) { status.textContent = 'Réglages déjà appliqués.'; return; }
+  button.disabled = true;
+  try {
+    if (sync.importing || wiping) throw Error('Attends la fin de l’import ou de l’effacement.');
+    ls.set('idfCalculation',next);
+    if ((ls.get('idfCalculation') || '') !== next) throw Error('Enregistrement impossible.');
+    location.reload();
+  } catch (e) { status.textContent = e.message; button.disabled = false; }
+};
+const { rpc } = initWorker(hk, former, options);
 
 // ---------------- map ----------------
 const map = L.map('map', { zoomControl: false, preferCanvas: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView(hk ? [22.32,114.17] : [48.8566, 2.3522], hk ? 11 : 12);
@@ -258,14 +276,14 @@ function renderStats(area, r) {
   const rd = r.roads, p = rd.total ? rd.done / rd.total : 0, P = percentText(p), lv = levelFromPct(p, true);
   const nx = lv < 5 ? Math.max(lv + 1, 2) : 0, need = nx ? Math.max(0, LEVEL_MIN[nx] * rd.total - rd.done) : 0;
   const next = !rd.total ? '' : nx
-    ? `<p class="next">Encore <b>${km(need)}</b> de rues nouvelles pour passer « ${LEVELS[nx]} ».</p>`
-    : p < 1 ? `<p class="next">Encore <b>${km(rd.total - rd.done)}</b> de rues pour atteindre 100 %.</p>`
-    : `<p class="next">${hk ? 'District terminé.' : 'Commune finie.'} Toutes les rues sont couvertes.</p>`;
+    ? `<p class="next">Encore <b>${km(need)}</b> supplémentaires pour passer « ${LEVELS[nx]} ».</p>`
+    : p < 1 ? `<p class="next">Encore <b>${km(rd.total - rd.done)}</b> pour atteindre 100 %.</p>`
+    : `<p class="next">${hk ? 'District terminé.' : 'Commune finie.'} Tout le réseau sélectionné est couvert.</p>`;
   $('#communeOut').innerHTML = `
     <div class="hero">
       <div class="pc">${P}<i>%</i></div>
       <div class="lv">${lvDot(lv)}${LEVELS[lv]}</div>
-      <div class="km">${km(rd.done)} faits sur ${km(rd.total)} de rues</div>
+      <div class="km">${km(rd.done)} faits sur ${km(rd.total)} de rues${options.paths ? " et chemins" : ""}</div>
     </div>
     <div class="ladder" aria-hidden="true">
       <div class="track"><i style="width:${Math.min(100, p * 100)}%"></i></div>

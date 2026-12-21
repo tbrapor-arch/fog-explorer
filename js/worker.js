@@ -1,10 +1,11 @@
 // Heavy computing, off the main thread so the map never freezes: matching streets with your
 // traces, commune statistics, routes, biggest network, biggest encircled area. Runs in this
 // browser like the rest: the traces it receives come from the page and go nowhere else.
+let countSites = false;
 import { compareImport } from './journal.js';
 import { coverage } from './hk.js';
 import { FogMap, WORLD } from './fog.js';
-import { spans, buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
+import { configureStats, spans, buildNetwork, summarize, inGeometry, geomBbox, km } from './streets.js';
 import { Graph, routesAB, loopSteps, prepareCommune, communeSteps } from './route.js';
 import { largestNetworks, components } from './network.js';
 import { enclosedAreas } from './enclosed.js';
@@ -24,7 +25,7 @@ function packLines(net, inside) {
     const s = net.segs[i], path = net.ways[s.w].path;
     if (s.w!==lastW || s.a!==lastB) line=null;
     spans(s,net.nodes.get(s.a),net.nodes.get(s.b),(a,b,covered)=>{
-      const key = s.cemetery && !covered ? (path ? 'greenPath' : 'green') : path ? (covered ? 'donePath':'path') : (covered ? 'done':'road');
+      const key = s.cemetery && !covered && !countSites ? (path ? 'greenPath' : 'green') : path ? (covered ? 'donePath':'path') : (covered ? 'done':'road');
       if (!line || kind!==key) { line=[ll(a)]; out[key].push(line); kind=key; }
       line.push(ll(b));
     });
@@ -73,7 +74,7 @@ async function compute(steps, signal) {
 data.onDataUpdate(() => { touchedCache = null; });
 const api = {
   journal(job,prog,signal) { return compareImport(job,fog,data,prog,signal); },
-  init({ base, hk = false, former = false }) { data.setRegion(hk, former); data.setBase(base); appBase = base; },
+  init({ base, hk = false, former = false, options = {} }) { configureStats(options); countSites = options.sites; data.setRegion(hk, former); data.setBase(base); appBase = base; },
   setFog(s) { fog = s ? FogMap.deserialize(s) : null; touchedCache = netCache = areaCache = compCache = null; },
   closeDb,
   useManifest(m) { data.useManifest(m); },
@@ -102,7 +103,7 @@ const api = {
     signal.throwIfAborted();
     const ways = await data.getWays(f.bbox, undefined, code);
     signal.throwIfAborted();
-    const net = buildNetwork(ways, fog, { radius });
+    const net = buildNetwork(ways, fog, { radius, stats:true });
     return { ...pctOf(summarize(net, midIn(net, f.geom))), version: f.older ? 'older' : ways.mapVersion || 'overpass' };
   },
 

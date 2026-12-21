@@ -1,4 +1,4 @@
-export function initWorker(hk = false, former = false) {
+export function initWorker(hk = false, former = false, options = {}) {
   // ---------------- worker: all the heavy computing happens there, the map stays fluid ----------------
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   let rid = 0; const pending = new Map();
@@ -32,6 +32,6 @@ export function initWorker(hk = false, former = false) {
       catch (e) { cleanup(); pending.delete(id); rej(e); }
     });
   }
-  rpc('init', { base: document.baseURI, hk, former }).catch(e => { failure = e; });
+  rpc('init', { base: document.baseURI, hk, former, options }).catch(e => { failure = e; });
   return { rpc };
 }

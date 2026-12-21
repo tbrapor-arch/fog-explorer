@@ -148,7 +148,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
         <div class="bar"><i style="width:${tot ? 100 * vis / tot : 0}%"></i></div>
       </div>
       <div class="row">
-        <span class="muted small">Rues parcourues · ${roads.distance} ${roads.missing ? '· partiel (' + (tot - roads.missing) + '/' + tot + ' ' + noun + 's)' : 'sur ' + km(roads.total) + ' · ' + roads.label}</span>
+        <span class="muted small">Distance parcourue · ${roads.distance} ${roads.missing ? '· partiel (' + (tot - roads.missing) + '/' + tot + ' ' + noun + 's)' : 'sur ' + km(roads.total) + ' · ' + roads.label}</span>
       </div>
       ${hk ? `<p class="muted small">${areaText(explored)} km² explorés · ${share(explored,surface)} du territoire. Limites estimées d’après <a href="https://github.com/southparkstan123/hong-kong-geojson" target="_blank" rel="noopener">Hong Kong GeoJSON</a>.</p>` : ''}
       <div class="row" ${hk ? 'hidden' : ''}>
@@ -162,14 +162,14 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
         <button id="cvLevels" class="${conqView === 'levels' ? 'on' : ''}" role="radio" aria-checked="${conqView === 'levels'}">Niveaux</button>
       </div>
       ${conqView === 'levels' ? `<div class="levels">${LEVELS.map((l, i) => `<div><b>${n[i]}</b><span><i style="background:${cols[i]}"></i>${l}s</span></div>`).join('')}</div>
-      <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise de 50 % à moins de 90 %, couleur « Finie » dès 90 %.</p>` : ''}
+      <p class="muted small">En % des km parcourus : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise de 50 % à moins de 90 %, couleur « Finie » dès 90 %.</p>` : ''}
       ${!hk && conqDept === 'all' ? `<ul class="list" id="deptList">${Object.entries(DEPTS).map(([c, nm]) => { const st = per[c] || { n: 0, v: 0 }; return `
         <li data-d="${c}"><span class="n">${c} · ${esc(nm)}</span><span class="v">${st.roads?.label || '—'}</span>
-        <span class="s">${st.v}/${st.n} communes · ${st.roads?.distance || '—'} de rues
+        <span class="s">${st.v}/${st.n} communes · ${st.roads?.distance || '—'} de réseau
         ${st.roads && !st.roads.missing ? `<span class="bar"><i style="width:${st.roads.percent}%"></i></span>` : ''}</span></li>`; }).join('')}</ul>` : ''}
       <div class="row wrap">
         ${pending && pending < roads.missing && !batch ? `<button id="visitedCalc" class="btn small">Actualiser les zones visitées (${pending})</button>` : ''}
-        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Mettre à jour ${roads.missing} ${noun}${roads.missing > 1 ? 's' : ''} · rues</button>` : ''}
+        ${roads.missing || batch ? `<button id="conquestCalc" class="btn small primary">Mettre à jour ${roads.missing} ${noun}${roads.missing > 1 ? 's' : ''}</button>` : ''}
       </div>
       ${roads.missing ? '<p class="muted small">Le calcul inclut les zones vierges et peut télécharger des cartes. Reprise possible après arrêt.</p>' : ''}
       <p id="conquestProg" class="muted small" hidden></p>`;
@@ -209,7 +209,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     const stale = r => r.p && isStale(r.f.code);
     const list = () => `${rows.slice(0, 400).map(r => `
         <li data-code="${r.f.code}"><span class="n">${lvDot(r.lv)}${esc(r.f.nom)}</span><span class="v">${r.p ? percentText(r.p.p) + ' %' : '—'}</span>
-        <span class="s">${hk && r.p ? km(r.p.p*r.p.km) + " sur " + km(r.p.km) + " de rues<br>" : ""}${hk ? `${areaText(pxIn(r.f.code)||0)} km² · ${share(pxIn(r.f.code)||0,r.f.area)} du district<br>` : ''}${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
+        <span class="s">${hk && r.p ? km(r.p.p*r.p.km) + " sur " + km(r.p.km) + " de réseau<br>" : ""}${hk ? `${areaText(pxIn(r.f.code)||0)} km² · ${share(pxIn(r.f.code)||0,r.f.area)} du district<br>` : ''}${LEVELS[r.lv]} · ${r.p ? 'calculé le ' + fmtDay(r.p.t) + (stale(r) ? ' · <b>à recalculer</b>' : '') : 'pas encore calculé'}</span></li>`).join('')}`;
     if (!$('#tableQ')) {
       $('#comTable').innerHTML = `
         <div class="row"><input id="tableQ" type="search" placeholder="Filtrer les ${noun}s" autocomplete="off">
@@ -320,8 +320,8 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
     const pop = L.popup({ maxWidth: 260, className: 'qpop' }).setLatLng(latlng).setContent(`<b>${esc(f.nom)}</b><br><span class="spin"></span> calcul…`).openOn(map);
     try {
       const e = await quickStats(f), lv = levelFromPct(e.p, beenIn(f.code));
-      pop.setContent(`<b>${esc(f.nom)}</b><div class="qbig">${percentText(e.p)} %<small> des rues · ${LEVELS[lv]}</small></div>
-        ${e.n ? `<div class="qs">${e.fin} rues finies sur ${e.n} · ${km(e.km)} de rues</div>` : ''}
+      pop.setContent(`<b>${esc(f.nom)}</b><div class="qbig">${percentText(e.p)} %<small> du réseau · ${LEVELS[lv]}</small></div>
+        ${e.n ? `<div class="qs">${e.fin} rues finies sur ${e.n} · ${km(e.km)} de réseau</div>` : ''}
         <div class="qs">calculé le ${fmtDay(e.t)}</div>
         <div class="qa"><button class="btn small" data-q="detail">Détail</button></div>`);
       const el = pop.getElement();

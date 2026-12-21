@@ -52,7 +52,7 @@ class Areas(osmium.SimpleHandler):
         tags = a.tags
         code = tags.get('ref:INSEE', '')
         town = (tags.get('admin_level') == '8' and len(code) == 5
-                and (code[:2] in ('92','93','94') or code == '78646'))
+                and (code[:2] in ('75','92','93','94','95') or code == '78646'))
         if not town and tags.get('landuse') != 'cemetery' and tags.get('amenity') != 'grave_yard':
             return
         def coords(ring):
@@ -180,7 +180,7 @@ def main(pbf, outdir):
         with open(os.path.join(outdir, 't', key + '.json.gz'), 'wb') as f:
             f.write(data)
         tiles[key] = len(data); total += len(data)
-    print('Cemetery metres:', [(k,round(v)) for k,v in totals.items() if k[0] in ('94041','94073','94028','78646','Thiais')])
+    print('Cemetery metres:', [(k,round(v)) for k,v in totals.items() if k[0] in ('75056','94041','94073','94028','78646','Thiais')])
     st = gzip.compress(json.dumps(h.stations, ensure_ascii=False, separators=(',', ':')).encode(), 9)
     with open(os.path.join(outdir, 'stations.json.gz'), 'wb') as f:
         f.write(st)
@@ -193,4 +193,3 @@ def main(pbf, outdir):
 
 if __name__ == '__main__':
     main(sys.argv[1], sys.argv[2])
-

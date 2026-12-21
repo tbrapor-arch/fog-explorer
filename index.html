@@ -173,6 +173,14 @@
     <div class="field"><label for="baseSel">Fond de carte</label>
       <select id="baseSel"><option value="epure">Papier (clair et chaud)</option><option value="osmfr">OpenStreetMap France</option><option value="osm">OpenStreetMap</option></select></div>
     <label class="check"><input type="checkbox" id="showPaths" checked> Afficher les chemins en pointillés</label>
+    <div id="idfCalc">
+      <h3>Calcul de l’exploration</h3>
+      <label class="check"><input type="checkbox" id="calcPaths"> Inclure les chemins</label>
+      <label class="check"><input type="checkbox" id="calcSites"> Inclure les cimetières</label>
+      <p class="muted small">Les chemins de cimetière nécessitent les deux options. Le réglage des pointillés change uniquement la carte.</p>
+      <button class="btn" type="button" id="applyCalc">Appliquer et recharger</button>
+      <p class="muted small" role="status" id="calcStatus"></p>
+    </div>
     <div class="field"><label for="tol">Tolérance GPS : <b id="tolV">12</b> m</label><input id="tol" type="range" min="1" max="4" step="1" value="2"></div>
     <p class="muted small">Chaque portion proche de tes traces compte au prorata de sa longueur. Le bleu indique les portions couvertes, l’orange celles qui restent à parcourir. Les chemins en pointillés ont leur propre pourcentage.</p>
 

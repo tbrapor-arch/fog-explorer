@@ -39,7 +39,7 @@ function changedBounds([k]) {
   return [lat(y+64)-.002,x/WORLD*360-180.003,lat(y)+.002,(x+64)/WORLD*360-179.997];
 }
 export function measure(f,ways,now,old,radius) {
-  const net = buildNetwork(ways,now,{radius});
+  const net = buildNetwork(ways,now,{radius,stats:true});
   const mask = Uint8Array.from(net.segs,s=>{
     const a=net.nodes.get(s.a), b=net.nodes.get(s.b);
     return inGeometry((a[0]+b[0])/2,(a[1]+b[1])/2,f.geom);
@@ -47,7 +47,7 @@ export function measure(f,ways,now,old,radius) {
   const inside = (_,i)=>mask[i];
   const st = summarize(net,inside);
   const {done,total} = st.roads;
-  const before = old ? summarize(buildNetwork(ways,old,{radius}),inside).roads.done : done;
+  const before = old ? summarize(buildNetwork(ways,old,{radius,stats:true}),inside).roads.done : done;
   return {code:f.code,name:f.nom,done,total,gain:done-before,fin:st.finished,n:st.streets};
 }
 
@@ -155,7 +155,7 @@ export function initJournal({$,esc,rpc,toast},state,conquest,hk) {
         ${items.map(r=>`<div class="jourTown">${esc(r.name)}<div class="jourLine">${measureLine(r)}</div></div>`).join('')}</section>`).join('')}
       ${entry.failed?.length?`<p class="muted small">Cartes manquantes · ${entry.failed.map(esc).join(', ')}</p>`:''}
       ${entry.retry && entry.id===state.fogMeta?.journalId && entry.hk===hk?'<button id="journalRetry" class="btn small">Reprendre le calcul</button>':''}
-      ${entry.method===METHOD ? '' : '<p class="muted small">Bilan historique avec les anciens seuils.</p>'}
+      ${entry.method===METHOD ? '' : '<p class="muted small">Bilan avec des réglages différents.</p>'}
       <p class="muted small">Évolution du pourcentage de rues couvertes depuis l’import précédent. Les kilomètres mesurent la variation de couverture des rues. Chaque rue compte une seule fois.</p>`;
     const retry=$('#journalRetry');
     if (retry) retry.onclick=()=>resume(true);

@@ -135,7 +135,13 @@ function radiusFor(hw, width, base) {
 }
 
 // Use the very same sample weights for metres, colours and route scoring.
-export const METHOD = 'proportional-v1';
+let includePaths = false, includeSites = false;
+export let METHOD = 'proportional-v1';
+export function configureStats({paths,sites,old} = {}) {
+  includePaths = !!paths;
+  includeSites = !!sites;
+  METHOD = 'proportional-v1' + (paths ? '+paths' : '') + (sites ? '+sites' : '') + (old ? '+2014' : '');
+}
 export const fraction = s => s.frac ?? (s.done ? 1 : 0);
 export const credit = s => s.len * fraction(s);
 export const uncovered = s => 1 - fraction(s);
@@ -160,7 +166,7 @@ export function spans(s, a, b, emit, reverse = false) {
 
 // Splits ways into segments (node to node) and measures how much of each one is explored.
 // Returns { nodes: Map(id -> [lon,lat]), segs: [{a,b,len,frac,done,w}], ways: [{name,hw,path}] }
-export function buildNetwork(ways, fog, { radius = 2, step = 8, display = false } = {}) {
+export function buildNetwork(ways, fog, { radius = 2, step = 8, stats = false, display = false } = {}) {
   const nodes = new Map(), segs = [], wl = [];
   for (const w of ways) {
     const hw = w.tags?.highway || '';
@@ -175,7 +181,7 @@ export function buildNetwork(ways, fog, { radius = 2, step = 8, display = false 
     for (let i = 1; i < w.nodes.length; i++) {
       // Keep these segments only for the map overlay, never for routes.
       const cemetery = w.cemetery?.includes(i-1);
-      if (cemetery && !display) continue;
+      if (cemetery && !display && !(stats && includeSites)) continue;
       const p = w.geometry[i - 1], q = w.geometry[i];
       if (!p || !q) continue;
       const len = distM(p.lon, p.lat, q.lon, q.lat);
@@ -284,15 +290,16 @@ export function summarize(net, segFilter = () => true) {
     const s = net.segs[i];
     if (!segFilter(s, i)) continue;
     const w = net.ways[s.w], c = credit(s);
-    if (s.cemetery) {
+    if (s.cemetery && !includeSites) {
       if (w.path) cemeteryPaths += s.len;
       else cemeteryRoads += s.len;
       continue;
     }
     const bucket = w.path ? st.paths : st.roads;
     // Comparison only, evaluated on exactly the same geometry and traces.
-    if (!w.path) formerDone += fraction(s) >= .6 ? s.len : fraction(s) >= .25 ? c : 0;
+    if (!w.path || includePaths) formerDone += fraction(s) >= .6 ? s.len : fraction(s) >= .25 ? c : 0;
     bucket.total += s.len; bucket.done += c;
+    if (w.path && includePaths) { st.roads.total += s.len; st.roads.done += c; }
     if (!w.path && w.name) {
       let e = st.byName.get(w.name);
       if (!e) st.byName.set(w.name, e = { name: w.name, total: 0, done: 0, segs: [] });
