@@ -28,7 +28,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
   // ---------------- levels ----------------
   // Completion requires all sampled street length.
   const LEVELS = ['Vierge', 'Traversée', 'Visitée', 'Explorée', 'Conquise', 'Finie'];
-  const LEVEL_MIN = [0, 0, 0.10, 0.25, 0.50, 1];
+  const LEVEL_MIN = [0, 0, 0.10, 0.25, 0.50, 0.90];
   function levelFromPct(p, touchedOrPos) {
     for (let i = LEVELS.length - 1; i >= 2; i--) if (p >= LEVEL_MIN[i]) return i;
     return touchedOrPos || p > 0 ? 1 : 0;
@@ -162,7 +162,7 @@ export function initConquest({ ui, state, showTab, selectTab, tabLayers, openCom
         <button id="cvLevels" class="${conqView === 'levels' ? 'on' : ''}" role="radio" aria-checked="${conqView === 'levels'}">Niveaux</button>
       </div>
       ${conqView === 'levels' ? `<div class="levels">${LEVELS.map((l, i) => `<div><b>${n[i]}</b><span><i style="background:${cols[i]}"></i>${l}s</span></div>`).join('')}</div>
-      <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise de 50 % à moins de 100 %, finie à 100 %.</p>` : ''}
+      <p class="muted small">En % des km de rues faites : traversée &lt; 10 %, visitée 10–25 %, explorée 25–50 %, conquise de 50 % à moins de 90 %, couleur « Finie » dès 90 %.</p>` : ''}
       ${!hk && conqDept === 'all' ? `<ul class="list" id="deptList">${Object.entries(DEPTS).map(([c, nm]) => { const st = per[c] || { n: 0, v: 0 }; return `
         <li data-d="${c}"><span class="n">${c} · ${esc(nm)}</span><span class="v">${st.roads?.label || '—'}</span>
         <span class="s">${st.v}/${st.n} communes · ${st.roads?.distance || '—'} de rues

@@ -222,6 +222,7 @@ function renderStats(area, r) {
   const nx = lv < 5 ? Math.max(lv + 1, 2) : 0, need = nx ? Math.max(0, LEVEL_MIN[nx] * rd.total - rd.done) : 0;
   const next = !rd.total ? '' : nx
     ? `<p class="next">Encore <b>${km(need)}</b> de rues nouvelles pour passer « ${LEVELS[nx]} ».</p>`
+    : p < 1 ? `<p class="next">Encore <b>${km(rd.total - rd.done)}</b> de rues pour atteindre 100 %.</p>`
     : `<p class="next">${hk ? 'District terminé.' : 'Commune finie.'} Toutes les rues sont couvertes.</p>`;
   $('#communeOut').innerHTML = `
     <div class="hero">

@@ -5,7 +5,7 @@ Compagnon web pour [Fog of World](https://fogofworld.app) : il lit tes traces et
 ## Fonctions
 
 - **Commune** : rues faites ou à découvrir, pourcentage, liste des rues à finir.
-- **Ma conquête de l'Île-de-France** : chaque commune est classée selon le % de km de rues faites : vierge, traversée (moins de 10 %), visitée (10 à 25 %), explorée (25 à 50 %), conquise (50 à moins de 100 %), finie (100 %).
+- **Ma conquête de l'Île-de-France** : chaque commune est classée selon le % de km de rues faites : vierge, traversée (moins de 10 %), visitée (10 à 25 %), explorée (25 à 50 %), conquise (50 à moins de 90 %), finie (couleur dès 90 %). La progression réelle continue jusqu’à 100 %.
 - **Mon plus grand réseau** : tes morceaux de traces d'un seul tenant, classés par distance à vol d'oiseau ; ceux hors Île-de-France sont signalés.
 - **Ma plus grosse aire entourée** : la plus grande surface complètement enfermée par tes traces (une coupure de moins de ~12 m ne rouvre pas la boucle), avec les vides (morceaux de brouillard) qui restent à l'intérieur.
 
