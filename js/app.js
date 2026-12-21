@@ -25,7 +25,21 @@ let fog = null, fogMeta = null, wiping = false;
 let radius = +(ls.get('tol') || 2);
 
 const hk = ls.get('region') === 'hk';
-data.setRegion(hk);
+const former = !hk && ls.get('formerIDF') === '1';
+data.setRegion(hk, former);
+$('#formerField').hidden = hk;
+const division = $('#former');
+division.value = former ? '1' : '0';
+division.onchange = () => {
+  if (sync.importing || wiping) {
+    toast("Attends la fin de l’import ou de l’effacement.", true);
+  } else {
+    ls.set('formerIDF', division.value);
+    if (ls.get('formerIDF') === division.value) return location.reload();
+    toast('Impossible de mémoriser le découpage.', true);
+  }
+  division.value = former ? '1' : '0';
+};
 const region = $('#region');
 region.value = hk ? 'hk' : 'idf';
 region.onchange = () => {
@@ -57,7 +71,7 @@ if (hk) {
   $('#conquestBtn').textContent = 'Afficher la carte des districts';
   $('#comTable p').textContent = 'La liste apparaît avec la carte des districts.';
 }
-const { rpc } = initWorker(hk);
+const { rpc } = initWorker(hk, former);
 
 // ---------------- map ----------------
 const map = L.map('map', { zoomControl: false, preferCanvas: true, attributionControl: true, zoomSnap: 0.25, zoomDelta: 0.5 }).setView(hk ? [22.32,114.17] : [48.8566, 2.3522], hk ? 11 : 12);

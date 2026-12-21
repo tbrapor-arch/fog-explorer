@@ -7,8 +7,9 @@ import { idbGet, idbSet, idbGetMany, idbEach } from './store.js';
 import { fetchWays, fetchStations, cellsFor, gunzipJSON, decodeTile, tilesFor, geomBbox, inGeometry } from './streets.js';
 
 export let isHK = false;
-export function setRegion(hk) { isHK = hk; }
-export const regionKey = key => isHK ? 'hk:' + key : key;
+let historical = false;
+export function setRegion(hk, former = false) { isHK = hk; historical = !hk && former; }
+export const regionKey = key => isHK ? 'hk:' + key : historical && ['lastCommune','recents'].includes(key) ? 'old:' + key : key;
 
 let BASE = typeof document !== 'undefined' ? document.baseURI : self.location.href;
 export const setBase = u => { BASE = u; };
@@ -301,7 +302,11 @@ export function loadCommunes() {
     const m = await getManifest();
     const file = m?.communes ? await saved('communes', 'communes.json.gz', m) : null;
     if (mapVersion(m) !== mapVersion()) return loadCommunes();
-    const list = file ? decodeCommunes(file.doc) : await communesFromApi();
+    let list = file ? decodeCommunes(file.doc) : await communesFromApi();
+    if (historical) {
+      const { splitCommunes } = await import('./former.js');
+      list = splitCommunes(list, norm);
+    }
     if (file && !file.current) for (const f of list) f.older = true;
     byCode = new Map(list.map(f => [f.code, f]));
     return list;
