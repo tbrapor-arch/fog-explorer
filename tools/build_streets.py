@@ -94,7 +94,7 @@ def interior(sites, pts, hw, name, totals):
         for code, shape in sites.get((math.floor((x+u)*50),math.floor((y+v)*50)), ()):
             if not all(contains(shape,x+(u-x)*f,y+(v-y)*f) for f in (.1,.5,.9)):
                 continue
-            if code == '94073' and ('circulaire' in name.lower() or 'pourtour' in name.lower()):
+            if code == '94073' and 'isolement' in name.casefold():
                 continue
             result.append(i)
             metres = math.hypot((u-x)*73300,(v-y)*111200)
